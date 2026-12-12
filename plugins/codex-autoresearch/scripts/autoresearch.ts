@@ -31,6 +31,8 @@ import {
   adaptAcceptedSessionMetadata,
   adaptLegacySessionMetadata,
   classifyFit,
+  investigationDecision,
+  requestsContinuation,
   requestsNamedSessionContinuation,
   withFitCompatibilityConflicts,
 } from "../lib/fit-gate.js";
@@ -860,7 +862,11 @@ async function promptPlan(args: LooseObject): Promise<LooseObject> {
   const { workDir, config } = resolveWorkDir(args.working_dir || args.cwd);
   const prompt = String(args.prompt || args.goal || args.request || "").trim();
   if (!prompt) throw new Error("prompt-plan requires --prompt <text>.");
-  const initial = classifyFit({ prompt, session: null });
+  const initial = classifyFit({
+    prompt,
+    session: null,
+    investigation: args.investigation === true,
+  });
   const result = (fit: ReturnType<typeof classifyFit>) => ({
     ok: true,
     workDir,
@@ -878,7 +884,12 @@ async function promptPlan(args: LooseObject): Promise<LooseObject> {
         }
       : {}),
   });
-  if (initial.disposition === "continue-direct") return result(initial);
+  if (initial.disposition === "continue-direct" && !requestsContinuation(prompt))
+    return result(initial);
+  // An accepted outcome owns the budget and blocks new benchmark setup.
+  if (await readOutcome(workDir)) return result(investigationDecision(true));
+  if (initial.disposition === "continue-direct" || initial.disposition === "plan-investigation")
+    return result(initial);
   const records = loadSessionRecords(workDir);
   const sessionConfig = records.length
     ? { ...stateFromSessionRecords(workDir, records).config, ...config }

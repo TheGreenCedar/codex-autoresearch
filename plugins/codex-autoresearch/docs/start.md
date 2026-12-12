@@ -1,6 +1,6 @@
 # Start with fit, then a baseline
 
-Use a measurement loop when you can repeat the same workload and check that the answer stays correct. For a review or a one-off fix, work directly. No session is needed.
+For a review or a one-off fix, work directly. To try different approaches toward one goal, use a [bounded investigation](investigations.md). Use a measurement loop when you can repeat the same workload and check that the answer stays correct.
 
 ## Start from Codex
 

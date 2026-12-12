@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Keep the same goal when the approach changes
+
+“Keep trying alternatives and only ask when you’re stuck” now opens an [investigation plan](plugins/codex-autoresearch/docs/investigations.md). Previously, Autoresearch treated it as a one-off request. You can leave the method open without inventing a benchmark.
+
+Planning spends **zero actions**. In the [end-to-end check](plugins/codex-autoresearch/scripts/operator-task-benchmark.ts), one failed approach uses one of three actions. “Keep going” returns to the same investigation with **two actions left**. A follow-up can’t silently start a fresh budget.
+
 ## 3.1.0 - 2026-12-12
 
 ### A promising change gets its second run

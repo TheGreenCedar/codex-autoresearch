@@ -10,6 +10,10 @@ flowchart TD
   B --> C{"Disposition"}
   C -- "continue-direct" --> D["Direct evidence capsule"]
   D --> E["Do and verify the bounded task"]
+  C -- "plan-investigation" --> J["Check for an existing outcome"]
+  J -- "Existing" --> I
+  J -- "New" --> K["Agree on scope, delivery, evidence and budget"]
+  K --> I
   C -- "needs-user" --> F["Ask for exact missing fields or conflicts"]
   F --> B
   C -- "run-loop" --> G["Inspect owning repository"]
@@ -17,7 +21,7 @@ flowchart TD
   H --> I["Compile canonical state decision"]
 ```
 
-The direct path creates no Autoresearch files, packets, commits, dashboard, or finalization state. Architecture, documentation, UX, product study, open-ended research, taste, and one-shot fixes take this path unless repeated evaluation is explicit and complete. An unrelated active session remains untouched.
+One-off work, including a research summary, creates no Autoresearch state. Delegating a search across approaches leads to a [bounded investigation](investigations.md). Planning never starts work or resets a budget.
 
 ## First accepted baseline
 
