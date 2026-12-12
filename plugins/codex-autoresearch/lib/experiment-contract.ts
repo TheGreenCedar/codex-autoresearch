@@ -3,7 +3,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 import { countsTowardPacketBudget } from "./benchmark/budget-contract.js";
-import { isAcceptedCurrentRun } from "./evidence-registry.js";
+import {
+  isAcceptedCurrentRun,
+  isCurrentMeasurement,
+  verifiedMeasurementFingerprint,
+} from "./evidence-registry.js";
 import type { CandidateOrigin, EvaluationAuthority, RunPurpose } from "./evidence-axes.js";
 export {
   parseEvidenceAxes,
@@ -55,6 +59,8 @@ export type MetricSemantics =
       comparator: "<" | "<=" | "=" | ">=" | ">";
       target: number;
     };
+
+export const DEFAULT_QUALIFICATION_REPEATS = 2;
 
 export type NoiseModel =
   | { kind: "deterministic" }
@@ -2741,19 +2747,58 @@ export function contractNoiseSamples(
   currentRuns: UnknownRecord[],
   input: { candidateFingerprint: string; metric: number },
 ): number[] {
-  const priorSamples = currentRuns.flatMap((run) => {
-    const evidence = recordValue(run.contractEvaluationEvidence);
+  return [...verifiedSamples(contract, currentRuns, input.candidateFingerprint), input.metric];
+}
+
+function verifiedSamples(
+  contract: ExperimentContract,
+  runs: UnknownRecord[],
+  fingerprint: string,
+): number[] {
+  return runs.flatMap((run) =>
+    verifiedMeasurementFingerprint(run, contract.contractDigest) === fingerprint &&
+    isExactFiniteNumber(run.metric)
+      ? [run.metric]
+      : [],
+  );
+}
+
+// A deterministic comparison can use a fixed reference. Only checked runs establish variation.
+export function contractReference(
+  contract: ExperimentContract,
+  state: ReturnType<typeof stateFromSessionRecords>,
+) {
+  const baseline = state.current.find((run) => {
     if (
-      evidence.contractDigest !== contract.contractDigest ||
-      evidence.candidateFingerprint !== input.candidateFingerprint ||
-      evidence.acceptedEvaluation !== true ||
-      evidence.checksPassed !== true ||
-      !isExactFiniteNumber(evidence.metric)
+      run.runPurpose !== "baseline" ||
+      run.status !== "measure" ||
+      !isCurrentMeasurement(run) ||
+      !isExactFiniteNumber(run.metric)
     )
-      return [];
-    return [evidence.metric];
+      return false;
+    if (run.evaluationAuthority === "manual") return contract.noise.kind === "deterministic";
+    return (
+      run.evaluationAuthority === "accepted-contract" &&
+      verifiedMeasurementFingerprint(run, contract.contractDigest) != null
+    );
   });
-  return [...priorSamples, input.metric];
+  const referenceMetric = state.best ?? baseline?.metric ?? null;
+  const referenceSamples = contractReferenceSamples(contract, state.current, referenceMetric);
+  const remaining =
+    state.best != null ||
+    contract.metric.kind === "threshold" ||
+    baseline?.evaluationAuthority === "manual"
+      ? 0
+      : noiseQualificationStatus(contract.noise, {
+          purpose: "baseline",
+          completedRepeats: referenceSamples.length,
+        }).remainingRepeats;
+  return {
+    referenceMetric,
+    referenceSamples,
+    remaining,
+    fingerprint: baseline?.contractEvaluationEvidence?.candidateFingerprint,
+  };
 }
 
 export function contractReferenceSamples(
@@ -2761,27 +2806,31 @@ export function contractReferenceSamples(
   currentRuns: UnknownRecord[],
   referenceMetric: number | null,
 ): number[] {
-  const matchingRuns = currentRuns.filter((run) => {
-    const evidence = recordValue(run.contractEvaluationEvidence);
-    return (
-      evidence.contractDigest === contract.contractDigest &&
-      evidence.metric === referenceMetric &&
-      evidence.acceptedEvaluation === true &&
-      evidence.checksPassed === true &&
-      typeof evidence.candidateFingerprint === "string"
+  if (referenceMetric == null) return [];
+  const matchingRuns = currentRuns.filter(
+    (run) =>
+      run.metric === referenceMetric &&
+      verifiedMeasurementFingerprint(run, contract.contractDigest) != null,
+  );
+  const reference =
+    matchingRuns.find(isAcceptedCurrentRun) ??
+    matchingRuns.find(
+      (run) =>
+        run.status === "measure" && (run.runPurpose === "baseline" || run.runPurpose == null),
     );
-  });
-  const referenceRun = matchingRuns.find(isAcceptedCurrentRun) ?? matchingRuns[0];
-  const reference = referenceRun ? recordValue(referenceRun.contractEvaluationEvidence) : null;
-  if (!reference || referenceMetric == null) return [];
-  // The helper appends an in-flight sample; the reference cohort is entirely historical.
-  return contractNoiseSamples(contract, currentRuns, {
-    candidateFingerprint: String(reference.candidateFingerprint),
-    metric: referenceMetric,
-  }).slice(0, -1);
+  const fingerprint =
+    reference && verifiedMeasurementFingerprint(reference, contract.contractDigest);
+  return fingerprint ? verifiedSamples(contract, currentRuns, fingerprint) : [];
 }
 
 export function evaluateContractKeepEligibility(
+  contract: ExperimentContract,
+  input: Parameters<typeof evaluateContractMeasurement>[1],
+): ContractKeepEligibility {
+  return evaluateContractMeasurement(contract, input).contractKeepEligibility;
+}
+
+export function evaluateContractMeasurement(
   contract: ExperimentContract,
   input: {
     purpose: RunPurpose;
@@ -2795,7 +2844,7 @@ export function evaluateContractKeepEligibility(
     metric: number | null;
     referenceMetric: number | null;
   },
-): ContractKeepEligibility {
+): { contractKeepEligibility: ContractKeepEligibility; needsCandidateRepeats: boolean } {
   const reasons: string[] = [];
   if (input.purpose !== "candidate") {
     reasons.push("Keep requires candidate-purpose evidence.");
@@ -2844,6 +2893,10 @@ export function evaluateContractKeepEligibility(
   );
   const spread = validSamples ? bounds.max - bounds.min : Infinity;
   const repeatCount = validSamples ? samples.length : 0;
+  const qualification = noiseQualificationStatus(contract.noise, {
+    completedRepeats: repeatCount,
+    purpose: "candidate",
+  });
   const referenceSamples = input.referenceSamples ?? [];
   const validReference = referenceSamples.length > 0 && referenceSamples.every(isExactFiniteNumber);
   const referenceBounds = referenceSamples.reduce(
@@ -2855,10 +2908,7 @@ export function evaluateContractKeepEligibility(
   );
   const referenceSpread = validReference ? referenceBounds.max - referenceBounds.min : Infinity;
   if (contract.noise.kind !== "deterministic" && contract.metric.kind !== "threshold") {
-    const requiredReferenceRepeats =
-      contract.noise.kind === "bounded"
-        ? contract.noise.repeats
-        : contract.noise.qualificationRepeats;
+    const requiredReferenceRepeats = qualification.requiredRepeats;
     if (!validReference || referenceSamples.length < requiredReferenceRepeats) {
       reasons.push(
         `Baseline uncertainty is unknown. Record ${requiredReferenceRepeats} accepted reference measurements before keeping a noisy candidate.`,
@@ -2904,10 +2954,7 @@ export function evaluateContractKeepEligibility(
         .find((reason) => reason != null) ?? null)
     : "Keep requires valid candidate measurements.";
   if (metricReason) reasons.push(metricReason);
-  const qualification = noiseQualificationStatus(contract.noise, {
-    completedRepeats: repeatCount,
-    purpose: "candidate",
-  });
+  const needsCandidateRepeats = qualification.remainingRepeats > 0 && reasons.length === 0;
   if (!qualification.keepEligible) {
     reasons.push(
       `Keep requires accepted noise qualification (${qualification.completedRepeats}/${qualification.requiredRepeats} repeats).`,
@@ -2930,13 +2977,15 @@ export function evaluateContractKeepEligibility(
     comparisonSatisfied: input.metric != null && Number.isFinite(input.metric) && !metricReason,
     noiseQualified: qualification.keepEligible,
   });
-  return authorized && reasons.length === 0
-    ? { eligible: true, reasons: [], ...shared }
-    : {
-        eligible: false,
-        reasons: reasons as [string, ...string[]],
-        ...shared,
-      };
+  const contractKeepEligibility: ContractKeepEligibility =
+    authorized && reasons.length === 0
+      ? { eligible: true, reasons: [], ...shared }
+      : {
+          eligible: false,
+          reasons: reasons as [string, ...string[]],
+          ...shared,
+        };
+  return { contractKeepEligibility, needsCandidateRepeats };
 }
 
 export function mayAuthorizeKeep(input: KeepAuthorizationInput): boolean {
@@ -3070,7 +3119,8 @@ export function contractStopStatus(
 }
 
 function noiseModel(value: unknown): NoiseModel {
-  if (value == null) return { kind: "unknown", qualificationRepeats: 2 };
+  if (value == null)
+    return { kind: "unknown", qualificationRepeats: DEFAULT_QUALIFICATION_REPEATS };
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const record = value as UnknownRecord;
     if (record.kind === "deterministic") return { kind: "deterministic" };
@@ -3081,7 +3131,9 @@ function noiseModel(value: unknown): NoiseModel {
     }
     if (record.kind === "unknown") {
       const qualificationRepeats =
-        record.qualificationRepeats == null ? 2 : positiveInteger(record.qualificationRepeats);
+        record.qualificationRepeats == null
+          ? DEFAULT_QUALIFICATION_REPEATS
+          : positiveInteger(record.qualificationRepeats);
       if (qualificationRepeats == null) {
         throw new Error("Unknown noise requires positive qualification repeats.");
       }

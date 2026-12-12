@@ -293,6 +293,32 @@ test("source launcher rebuilds once after source deletion or rename with and wit
   }
 });
 
+test("source launcher detects a deletion through a checkout alias in a nested package", async () => {
+  await withTempDir("runtime-source-alias", async (dir) => {
+    const repo = path.join(dir, "repo");
+    const { pluginDir, runLauncher, builds } = await buildableSourceFixture(repo);
+    await git(repo, ["init"]);
+    await git(pluginDir, ["add", "lib/policy.ts"]);
+    await git(pluginDir, ["commit", "-m", "Fixture source"]);
+    assert.equal((await runLauncher()).code, 0);
+    assert.equal(await builds(), 1);
+
+    // Git and Node can spell the same absolute path differently, e.g. a Windows short name.
+    const alias = path.join(dir, "alias");
+    await symlink(repo, alias, process.platform === "win32" ? "junction" : "dir");
+    const launcher = path.join(alias, path.basename(pluginDir), "scripts/autoresearch.mjs");
+    const launch = () =>
+      runProcess(process.execPath, ["--preserve-symlinks-main", launcher], pluginDir);
+    await delay(20);
+    await rm(path.join(pluginDir, "lib/policy.ts"));
+    const result = await launch();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await builds(), 2);
+    assert.equal((await launch()).code, 0);
+    assert.equal(await builds(), 2);
+  });
+});
+
 test("source launcher rebuilds once after a source file type changes", async (t) => {
   await withTempDir("runtime-source-type-change", async (dir) => {
     const { pluginDir, runLauncher, builds } = await buildableSourceFixture(dir);

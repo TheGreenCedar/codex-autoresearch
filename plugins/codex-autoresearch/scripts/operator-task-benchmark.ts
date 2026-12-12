@@ -164,6 +164,8 @@ const observationValidators: Record<
     if (
       firstUse.completeDisposition !== "run-loop" ||
       firstUse.completeSessionRelation !== "none" ||
+      firstUse.comparisonMinimum !== 4 ||
+      firstUse.comparisonShortfall !== 0 ||
       firstUse.incompleteDisposition !== "needs-user" ||
       firstUse.discoveryMode !== "read-only" ||
       firstUse.discoveryAccepted !== false ||
@@ -420,7 +422,10 @@ async function decisionConsistency(root: string): Promise<Record<string, unknown
   const completeFit = asRecord(complete.fit, "complete first-use fit");
   const incompleteFit = asRecord(incomplete.fit, "incomplete first-use fit");
   const discovery = nestedRecord(incomplete, "nextAction", "discovery");
+  const budget = asRecord(complete.comparisonBudget, "first comparison budget");
   const firstUse = {
+    comparisonMinimum: budget.minimum,
+    comparisonShortfall: budget.shortfall,
     completeDisposition: completeFit.disposition,
     completeSessionRelation: completeFit.sessionRelation,
     incompleteDisposition: incompleteFit.disposition,
@@ -1016,7 +1021,14 @@ async function outputBudgets(root: string): Promise<Record<string, unknown>> {
       "",
     ].join("\n"),
   );
-  await fsp.writeFile(path.join(finalizeCwd, checksPath), "process.exit(0);\n");
+  await fsp.writeFile(
+    path.join(finalizeCwd, checksPath),
+    [
+      'import { readFileSync } from "node:fs";',
+      'import assert from "node:assert/strict";',
+      'assert.match(readFileSync("app.txt", "utf8").trim(), /^(base|improved)$/);',
+    ].join("\n"),
+  );
   await fsp.appendFile(
     path.join(finalizeCwd, ".git", "info", "exclude"),
     `\nautoresearch*\n${evaluatorDirectory}/\n`,
@@ -1043,6 +1055,10 @@ async function outputBudgets(root: string): Promise<Record<string, unknown>> {
         benchmarkCommand,
         "--checks-command",
         checksCommand,
+        "--authoritative-check-paths",
+        checksPath,
+        "--protected-benchmark-paths",
+        evaluatorPath,
         "--shell",
         commandShell,
         "--scope",
@@ -1057,22 +1073,6 @@ async function outputBudgets(root: string): Promise<Record<string, unknown>> {
       pluginRoot,
       env,
     ),
-  );
-  const acceptedConfigPath = path.join(finalizeCwd, "autoresearch.config.json");
-  const acceptedConfig = JSON.parse(await fsp.readFile(acceptedConfigPath, "utf8"));
-  await fsp.writeFile(
-    acceptedConfigPath,
-    `${JSON.stringify(
-      {
-        ...acceptedConfig,
-        checkImplementationPaths: [checksPath],
-        checksAuthoritative: true,
-        noiseModel: { kind: "deterministic" },
-        protectedBenchmarkPaths: [evaluatorPath, checksPath],
-      },
-      null,
-      2,
-    )}\n`,
   );
   expectJsonSuccess(
     await runNode(
@@ -1089,46 +1089,34 @@ async function outputBudgets(root: string): Promise<Record<string, unknown>> {
       env,
     ),
   );
-  await fsp.writeFile(path.join(finalizeCwd, "app.txt"), "base\n");
-  expectJsonSuccess(await runNode(cli, ["next", "--cwd", finalizeCwd], pluginRoot, env));
-  expectJsonSuccess(
-    await runNode(
-      cli,
-      [
-        "log",
-        "--cwd",
-        finalizeCwd,
-        "--from-last",
-        "--status",
-        "measure",
-        "--description",
-        "Accepted output-budget baseline",
-      ],
-      pluginRoot,
-      env,
-    ),
-  );
-  await fsp.writeFile(path.join(finalizeCwd, "app.txt"), "improved\n");
-  expectJsonSuccess(await runNode(cli, ["next", "--cwd", finalizeCwd], pluginRoot, env));
-  expectJsonSuccess(
-    await runNode(
-      cli,
-      [
-        "log",
-        "--cwd",
-        finalizeCwd,
-        "--from-last",
-        "--status",
-        "keep",
-        "--commit",
-        acceptedCommit,
-        "--description",
-        "Accepted output-budget candidate",
-      ],
-      pluginRoot,
-      env,
-    ),
-  );
+  for (const [index, expected] of ["measure", "measure", "measure", "keep"].entries()) {
+    if (index % 2 === 0)
+      await fsp.writeFile(path.join(finalizeCwd, "app.txt"), index ? "improved\n" : "base\n");
+    const packet = expectJsonSuccess(
+      await runNode(cli, ["next", "--cwd", finalizeCwd], pluginRoot, env),
+    );
+    const status = asRecord(packet.decision, "packet guidance").safeSuggestedStatus;
+    if (status !== expected)
+      throw new Error(`Packet ${index + 1} suggested ${status}, expected ${expected}`);
+    expectJsonSuccess(
+      await runNode(
+        cli,
+        [
+          "log",
+          "--cwd",
+          finalizeCwd,
+          "--from-last",
+          "--status",
+          expected,
+          ...(expected === "keep" ? ["--commit", acceptedCommit] : []),
+          "--description",
+          `Output-budget measurement ${index + 1}`,
+        ],
+        pluginRoot,
+        env,
+      ),
+    );
+  }
   await fsp.writeFile(path.join(finalizeCwd, "app.txt"), "final current tree\n");
   await git(finalizeCwd, ["add", "app.txt"]);
   await git(finalizeCwd, ["commit", "-m", "advance current final tree"]);

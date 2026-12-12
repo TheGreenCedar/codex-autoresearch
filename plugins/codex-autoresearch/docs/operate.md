@@ -138,6 +138,8 @@ node scripts/autoresearch.mjs serve --cwd <project>
 
 The printed loopback URL shows live state. `export` writes a static snapshot that is useful for review but cannot prove the current packet is fresh. Neither form runs experiments or changes the session.
 
-The live readout opens in the focused operate view: read status, blocker, and next action first. Audit exposes the decision identity and evidence trail, not a different decision. The dashboard omits executable commands. During refresh, existing evidence remains visible with its last validated time. A refresh failure leaves that last known good readout in place. Static exports provide file-sharing guidance instead of presenting a local `file://` path as a shareable URL.
+The first panel shows the current decision and, when available, the baseline and best kept result. Open **Decision details** for the blocker, evidence and decision ID. Audit uses the same decision. Run commands in the CLI.
+
+The live view keeps the last validated results visible while refreshing or after a failed refresh. Share the HTML file itself for a snapshot. A local `file://` link only works on your machine.
 
 Once accepted work is starting to pile up, stop adding packets and move to [Finish](finish.md).

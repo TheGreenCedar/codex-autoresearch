@@ -191,6 +191,8 @@ test("delivered outcome stays satisfied after export and shows no further comman
     await page.locator("#outcome-status").waitFor();
     assert.equal(await page.locator("#outcome-status").innerText(), "satisfied");
     assert.equal(await page.locator("#decision-status").innerText(), "Satisfied");
+    await page.getByText("Decision details", { exact: true }).click();
+    assert.equal(await page.locator("#decision-next-command").isVisible(), true);
     assert.equal(
       await page.locator("#decision-next-command").innerText(),
       "No further command required.",

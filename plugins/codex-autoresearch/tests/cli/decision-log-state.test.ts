@@ -93,22 +93,26 @@ test("accepted packets reject primary metric overrides without changing ledger o
       name: "accepted metric override",
     });
     assert.equal(setup.code, 0, setup.stderr);
-    const baseline = await runSourceCli(["next", "--cwd", dir]);
-    assert.equal(baseline.code, 0, baseline.stderr);
-    const baselineLog = await runSourceCli([
-      "log",
-      "--cwd",
-      dir,
-      "--from-last",
-      "--status",
-      "measure",
-      "--description",
-      "Baseline",
-    ]);
-    assert.equal(baselineLog.code, 0, baselineLog.stderr);
+    for (let sample = 1; sample <= 2; sample++) {
+      const baseline = await runSourceCli(["next", "--cwd", dir]);
+      assert.equal(baseline.code, 0, baseline.stderr);
+      assert.equal(JSON.parse(baseline.stdout).run.runPurpose, "baseline");
+      const baselineLog = await runSourceCli([
+        "log",
+        "--cwd",
+        dir,
+        "--from-last",
+        "--status",
+        "measure",
+        "--description",
+        `Baseline ${sample}`,
+      ]);
+      assert.equal(baselineLog.code, 0, baselineLog.stderr);
+    }
     const candidate = await runSourceCli(["next", "--cwd", dir]);
     assert.equal(candidate.code, 0, candidate.stderr);
     const packet = JSON.parse(candidate.stdout);
+    assert.equal(packet.run.runPurpose, "candidate");
     assert.equal(packet.run.parsedPrimary, 80);
     const ledgerPath = path.join(dir, "autoresearch.jsonl");
     const ledgerBefore = await readFile(ledgerPath);
@@ -199,6 +203,7 @@ test("structured log learning reaches the canonical compiler and invalid claims 
     ]);
     assert.equal(baselineLog.code, 0, baselineLog.stderr);
 
+    await writeFile(path.join(dir, "src", "candidate.txt"), "candidate");
     const candidate = await runCli(["next", "--cwd", dir]);
     assert.equal(candidate.code, 0, candidate.stderr);
     const learningPath = path.join(dir, "target", "autoresearch", "learning.json");
@@ -317,6 +322,7 @@ test("typed failure layer preconditions reach the real ledger and pause repeated
       "Accepted baseline",
     ]);
     assert.equal(baselineLog.code, 0, baselineLog.stderr);
+    await writeFile(path.join(dir, "src", "candidate.txt"), "candidate");
     const state = await runCli(["state", "--cwd", dir, "--json-full"]);
     assert.equal(state.code, 0, state.stderr);
     const plan = JSON.parse(state.stdout).decisionPlan;
@@ -429,6 +435,7 @@ test("untyped failures remain invalid without inventing continuation gates", asy
     ]);
     assert.equal(baseline.code, 0, baseline.stderr);
 
+    await writeFile(path.join(dir, "src", "candidate.txt"), "candidate");
     for (let index = 0; index < 2; index += 1) {
       const packet = await runCli(["next", "--cwd", dir]);
       assert.equal(packet.code, 0, packet.stderr);

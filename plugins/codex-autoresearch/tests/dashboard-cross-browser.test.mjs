@@ -173,9 +173,10 @@ async function exerciseBrowser(browserName, browserType, fixture) {
       assert.equal(await page.locator("#live-region").getAttribute("role"), "status");
       assert.match(await page.locator("#live-title").innerText(), /Live readout refreshed/i);
       assert.match(await page.locator("#runs-value").innerText(), /5001/);
-      for (const [zoom, width] of [
-        [200, 640],
-        [400, 320],
+      for (const [layout, width] of [
+        ["tablet", 768],
+        ["200-percent-reflow", 640],
+        ["400-percent-reflow", 320],
       ]) {
         await page.setViewportSize({ width, height: 800 });
         assert.equal(
@@ -184,7 +185,7 @@ async function exerciseBrowser(browserName, browserType, fixture) {
         );
         assert.equal(await page.locator("#trend-chart-range").isVisible(), true);
         await page.screenshot({
-          path: path.join(evidenceDir, `${browserName}-served-${zoom}-percent-reflow.png`),
+          path: path.join(evidenceDir, `${browserName}-served-${layout}.png`),
           fullPage: true,
         });
       }

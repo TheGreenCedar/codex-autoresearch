@@ -448,6 +448,17 @@ test("dashboard finalization preview strips executable command-shaped fields", (
   );
   assert.doesNotMatch(serialized, /finalize-autoresearch|finalize-current-tree/);
   assert.match(serialized, /Preview finalization readiness/);
+
+  const html = dashboardHtml([], {
+    deliveryMode: "static-export",
+    viewModel: compactDashboardTransportViewModel(viewModel),
+  });
+  const payload = html.match(/window\.__AUTORESEARCH_META__ = ([\s\S]*?);\n<\/script>/);
+  assert.ok(payload);
+  const snapshot = JSON.parse(payload[1]).viewModel;
+  assert.equal(snapshot.finalizePreview, undefined);
+  assert.equal(snapshot.finalizationChecklist.ready, true);
+  assert.deepEqual(snapshot.finalizationChecklist.items, viewModel.finalizationChecklist);
 });
 
 test("dashboard transport view model caps large memory arrays", () => {

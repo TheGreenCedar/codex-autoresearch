@@ -735,6 +735,21 @@ test("dashboard renders formatted x-axis labels when timestamp mode is enabled",
   assert.match(chartRange?.getAttribute("aria-valuetext") || "", /run 8/i);
 });
 
+test("axis rounding preserves integer zeroes and removes negative zero", () => {
+  for (const [scale, suffix] of [
+    [1, "s"],
+    [1_000, "k"],
+    [1_000_000, "M"],
+  ] as const) {
+    const domain = [-999 * scale, 999 * scale];
+    for (let n = -999; n <= 999; n++) {
+      if (n === 0 && scale !== 1) continue;
+      assert.equal(formatCompactMetricTick(n * scale, "s", domain), `${n}${suffix}`);
+    }
+  }
+  assert.equal(formatCompactMetricTick(-0.04, "s", [-0.04, 0.9]), "0s");
+});
+
 test("dashboard formats large raw y-axis labels compactly", () => {
   const labels = [873376.79, 882198.78, 891020.77].map((value) =>
     formatCompactMetricTick(value, "score", [873376.79, 891020.77]),

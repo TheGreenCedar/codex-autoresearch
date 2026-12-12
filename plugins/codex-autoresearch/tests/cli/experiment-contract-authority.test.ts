@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { quoteForAcceptedShell } from "../helpers/process.js";
 import { git, runCli, setupFixture, withTempDir } from "../helpers/cli-test-context.js";
@@ -106,9 +107,10 @@ async function setupKeepPolicyFixture(
   await mkdir(path.join(dir, "contract"), { recursive: true });
   await writeFile(
     path.join(dir, "contract", "evaluator.mjs"),
-    `console.log("METRIC score=${input.candidate}");\n`,
+    'import {readFileSync} from "node:fs"; console.log("METRIC score=" + readFileSync("src/score.txt","utf8").trim());',
   );
   await writeFile(path.join(dir, "contract", "checks.mjs"), "process.exit(0);\n");
+  await writeFile(path.join(dir, "src", "score.txt"), String(input.baseline));
   const evaluator = `${quoteForAcceptedShell(process.execPath)} contract/evaluator.mjs`;
   const checks = `${quoteForAcceptedShell(process.execPath)} contract/checks.mjs`;
   const setup = await setupFixture(dir, {
@@ -151,18 +153,21 @@ async function setupKeepPolicyFixture(
     "--yes",
   ]);
   assert.equal(accepted.code, 0, accepted.stderr);
+  const packet = await runCli(["next", "--cwd", dir]);
+  assert.equal(packet.code, 0, packet.stderr);
+  assert.equal(JSON.parse(packet.stdout).run.runPurpose, "baseline");
   const baseline = await runCli([
     "log",
     "--cwd",
     dir,
-    "--metric",
-    String(input.baseline),
+    "--from-last",
     "--status",
     "measure",
     "--description",
-    "Reference measurement",
+    "Checked reference",
   ]);
   assert.equal(baseline.code, 0, baseline.stderr);
+  await writeFile(path.join(dir, "src", "score.txt"), String(input.candidate));
 }
 
 async function assertMechanicalKeepRejected(dir: string, message: RegExp) {
@@ -191,7 +196,7 @@ async function assertMechanicalKeepRejected(dir: string, message: RegExp) {
   assert.match(forgedKeep.stderr, message);
 }
 
-async function setupGitContractFixture(dir: string) {
+async function setupGitContractFixture(dir: string, useDefaultNoise = false) {
   await mkdir(path.join(dir, "src"), { recursive: true });
   await mkdir(path.join(dir, "contract"), { recursive: true });
   await setupFixture(dir, {
@@ -225,7 +230,7 @@ async function setupGitContractFixture(dir: string) {
         commitPaths: ["src"],
         maxIterations: 10,
         metricSemantics: { kind: "maximize", minimumImprovement: 0 },
-        noiseModel: { kind: "deterministic" },
+        ...(!useDefaultNoise ? { noiseModel: { kind: "deterministic" } } : {}),
         protectedBenchmarkPaths: ["contract/evaluator.mjs"],
       },
       null,
@@ -799,10 +804,132 @@ test("next refuses an expired accepted plugin wall-clock budget before evaluator
     acceptance.timestamp = "2000-01-01T00:00:00.000Z";
     await writeFile(ledgerPath, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
+    const state = await runCli(["state", "--cwd", dir]);
+    assert.equal(state.code, 0, state.stderr);
+    await delay(1_001);
+    const doctor = await runCli(["doctor", "--cwd", dir]);
+    assert.equal(doctor.code, 0, doctor.stderr);
+    const before = JSON.parse(state.stdout);
+    const after = JSON.parse(doctor.stdout);
+    assert.notEqual(before.nextAction, after.nextAction);
+    assert.equal(after.decisionPlanProjection.primaryBlockerCode, "resource-exhausted");
+    assert.equal(after.decisionPlanProjection.capabilities["run-packet"], "blocked");
+    assert.equal(before.decisionPlanProjection.decisionId, after.decisionPlanProjection.decisionId);
+
     const next = await runCli(["next", "--cwd", dir]);
     assert.notEqual(next.code, 0);
     assert.match(next.stderr, /accepted plugin wall-clock ceiling reached/i);
     await assert.rejects(readFile(path.join(dir, "evaluator-ran.txt")), /ENOENT/);
+  });
+});
+
+test("next suggests measure through default baseline and promising candidate repeats", async () => {
+  await withTempDir("contract-repeat-guidance", async (dir) => {
+    await setupGitContractFixture(dir, true);
+    const segment = await runCli([
+      "new-segment",
+      "--cwd",
+      dir,
+      "--reason",
+      "Default noise",
+      "--yes",
+    ]);
+    assert.equal(segment.code, 0, segment.stderr);
+    const manual = await runCli([
+      "log",
+      "--cwd",
+      dir,
+      "--metric",
+      "999",
+      "--status",
+      "measure",
+      "--description",
+      "Unverified manual observation",
+    ]);
+    assert.equal(manual.code, 0, manual.stderr);
+    for (const [index, expected] of ["measure", "measure", "measure", "keep"].entries()) {
+      if (index === 2) await writeFile(path.join(dir, "src", "score.txt"), "2\n");
+      const next = await runCli(["next", "--cwd", dir]);
+      assert.equal(next.code, 0, next.stderr);
+      const { decision, run } = JSON.parse(next.stdout);
+      assert.equal(decision.suggestedStatus, expected, `packet ${index + 1}`);
+      assert.equal(decision.safeSuggestedStatus, expected);
+      assert.equal(decision.allowedStatuses.includes("keep"), expected === "keep");
+      assert.equal(run.runPurpose, index < 2 ? "baseline" : "candidate");
+      assert.equal(run.contractKeepEligibility.completedRepeats, (index % 2) + 1);
+      const log = await runCli([
+        "log",
+        "--cwd",
+        dir,
+        "--from-last",
+        "--status",
+        expected,
+        "--description",
+        `Measurement ${index + 1}`,
+      ]);
+      assert.equal(log.code, 0, log.stderr);
+      if (expected === "keep") {
+        assert.equal(JSON.parse(log.stdout).resultingDecision.outcome.kind, "improved");
+        break;
+      }
+      const { action, loopDisposition } = JSON.parse(log.stdout).resultingDecision;
+      assert.equal(action.kind, ["run-baseline", "direct-work", "review-dirty-source"][index]);
+      if (index === 0) assert.match(action.command, / next /);
+      assert.equal(loopDisposition.canRunPacket, true);
+      const guide = JSON.parse((await runCli(["guide", "--cwd", dir])).stdout);
+      assert.equal(guide.stage, action.kind);
+      assert.equal(guide.nextStep.nextAction.command, action.command);
+    }
+    const state = await runCli(["state", "--cwd", dir, "--json-full"]);
+    const dashboard = await runCli(["export", "--cwd", dir, "--json-full"]);
+    assert.equal(state.code, 0, state.stderr);
+    assert.equal(dashboard.code, 0, dashboard.stderr);
+    const report = JSON.parse(state.stdout);
+    const exported = JSON.parse(dashboard.stdout);
+    assert.deepEqual(
+      [
+        report.baseline,
+        report.development.baseline,
+        exported.baseline,
+        exported.viewModel.readout.baselineRun.metric,
+      ],
+      [1, 1, 1, 1],
+    );
+    assert.equal(exported.best, 2);
+  });
+});
+
+test("superseded measurements cannot qualify either side of a comparison", async () => {
+  await withTempDir("contract-superseded-repeats", async (dir) => {
+    await setupGitContractFixture(dir, true);
+    const segment = await runCli(["new-segment", "--cwd", dir, "--reason", "Repeats", "--yes"]);
+    assert.equal(segment.code, 0, segment.stderr);
+    for (const purpose of ["baseline", "candidate"]) {
+      if (purpose === "candidate") await writeFile(path.join(dir, "src", "score.txt"), "2\n");
+      for (const [index, repeats] of [1, 1, 2].entries()) {
+        const next = await runCli(["next", "--cwd", dir]);
+        assert.equal(next.code, 0, next.stderr);
+        const { run, decision } = JSON.parse(next.stdout);
+        assert.equal(run.runPurpose, purpose);
+        assert.equal(run.contractKeepEligibility.completedRepeats, repeats);
+        const eligible = purpose === "candidate" && repeats === 2;
+        assert.equal(decision.allowedStatuses.includes("keep"), eligible);
+        if (eligible) break;
+        const logged = await runCli([
+          "log",
+          "--cwd",
+          dir,
+          "--from-last",
+          "--status",
+          "measure",
+          "--evidence-status",
+          index === 0 ? "superseded" : "provisional",
+          "--description",
+          purpose,
+        ]);
+        assert.equal(logged.code, 0, logged.stderr);
+      }
+    }
   });
 });
 

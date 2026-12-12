@@ -23,7 +23,7 @@ import {
   createProcessLifecycleAccumulator,
   type ProcessLifecycleProjection,
 } from "./process-governor.js";
-import { finiteMetric, isBaselineEligibleMetricRun, isPromotionGradeRun } from "./session-core.js";
+import { finiteMetric, selectBaselineRun, isPromotionGradeRun } from "./session-core.js";
 import {
   jsonlPath,
   ledgerRecordIssue,
@@ -229,7 +229,10 @@ export async function foldDashboardLedgerFile(
   const weightedBestRun =
     metricDefinition.mode === "weighted_cost" ? current.weightedBestRun : null;
   const processLifecycleProjection = processLifecycle.snapshot();
-  const entries = lines.flatMap((line) => (line.record ? [line.record] : []));
+  // Acceptance is compiler input. The browser receives its decision and digest, not executable contracts.
+  const entries = lines.flatMap(({ record }) =>
+    record && record.type !== "experiment-contract-accepted" ? [record] : [],
+  );
   const analysisRecords = boundedAnalysisRecords(lines, [
     activeConfigEntry,
     current.baselineRun,
@@ -452,7 +455,7 @@ function updateSegmentSummary(
     summary.failedRunCount += 1;
     summary.latestFailure = run;
   }
-  if (!summary.baselineRun && isBaselineEligibleMetricRun(run)) summary.baselineRun = run;
+  summary.baselineRun = selectBaselineRun(summary.baselineRun, run);
   if (requestedMetricMode(metricConfig) === "weighted_cost") {
     const metricSession: SessionSegment = {
       segment: run.segment ?? 0,
@@ -483,9 +486,7 @@ function updateSegmentSummary(
   if (isPromotionGradeRun(run)) {
     summary.promotion.count += 1;
     summary.promotion.latestRun = run;
-    if (!summary.promotion.baselineRun && isBaselineEligibleMetricRun(run)) {
-      summary.promotion.baselineRun = run;
-    }
+    summary.promotion.baselineRun = selectBaselineRun(summary.promotion.baselineRun, run);
     if (isAcceptedCurrentRun(run)) {
       summary.promotion.acceptedRunCount += 1;
       updateExtremes(summary.promotion, run);

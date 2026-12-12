@@ -100,8 +100,8 @@ export async function checkedAtomicWriteFile(
     if (handle) await handle.close().catch(() => {});
     if (!committed)
       await assertSafeWriteTarget(canonicalRoot, temp)
-        .then((resolvedTemp) => {
-          if (resolvedTemp === temp) return fsp.rm(resolvedTemp, { force: true });
+        .then(async (resolvedTemp) => {
+          if (resolvedTemp === temp) await fsp.rm(resolvedTemp, { force: true });
         })
         .catch(() => {});
   }

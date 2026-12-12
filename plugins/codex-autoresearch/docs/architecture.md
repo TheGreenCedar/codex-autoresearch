@@ -42,7 +42,7 @@ The skill does not own another database. Read-only commands compare version vect
 
 | Area | Main owner |
 | --- | --- |
-| Prompt fit and unrelated-session protection | `lib/fit-gate.ts`, `lib/commands/prompt-plan.ts` |
+| Prompt fit and unrelated-session protection | `lib/fit-gate.ts`, `promptPlan` in `scripts/autoresearch.ts` |
 | Accepted contract, legacy derivation, execution identity, and migration event | `lib/experiment-contract.ts` |
 | Command identity, schema, policy, help, and handler binding | `lib/command-table.ts` |
 | Public command dispatch | `scripts/autoresearch.ts`, `lib/cli-handlers.ts`, `lib/commands/*` |

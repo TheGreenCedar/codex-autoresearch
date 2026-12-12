@@ -7,7 +7,6 @@ type MissionGuidedSetup = UnknownRecord & {
   commands?: { setup?: unknown };
   lastRun?: MissionLastRun | null;
   nextAction?: string;
-  stage?: string;
 };
 type MissionLastRun = UnknownRecord & {
   allowedStatuses?: unknown[];
@@ -41,24 +40,23 @@ export function buildMissionControl({
   commands,
 }: MissionControlInput) {
   const commandMap = commandLookup(commands);
-  const stage = guidedSetup?.stage || "ready";
+  const activeStep = missionStepForCanonicalAction(actionRail?.[0]?.kind);
   const lastRun = guidedSetup?.lastRun || null;
   const allowedStatuses = Array.isArray(lastRun?.allowedStatuses) ? lastRun.allowedStatuses : [];
   const suggestedStatus =
     lastRun?.safeSuggestedStatus ||
     lastRun?.suggestedStatus ||
     (allowedStatuses.length === 1 ? allowedStatuses[0] : "");
-  const hasFreshLastRun = Boolean(lastRun && lastRun?.freshness?.fresh !== false);
-  const canLog = stage === "needs-log-decision" && hasFreshLastRun && allowedStatuses.length > 0;
+  const hasFreshLastRun = Boolean(lastRun && lastRun?.freshness?.fresh === true);
+  const canLog = activeStep === "log" && hasFreshLastRun && allowedStatuses.length > 0;
   const qualityGapOpen = Number(qualityGap?.open);
   const hasQualityGaps = Number.isFinite(qualityGapOpen) && qualityGapOpen > 0;
   const runCount = current?.length || 0;
   const setupState =
-    stage === "needs-setup" ? "ready" : setupPlan?.configured || runCount ? "done" : "idle";
+    activeStep === "setup" ? "ready" : setupPlan?.configured || runCount ? "done" : "idle";
   const gapState = qualityGap ? (hasQualityGaps ? "ready" : "done") : "idle";
-  const logState = lastRun ? (hasFreshLastRun ? "ready" : "blocked") : "idle";
+  const logState = lastRun ? (canLog ? "ready" : "blocked") : "idle";
   const finalizeState = finalizePreview?.ready ? "ready" : runCount ? "idle" : "blocked";
-  const activeStep = missionStepForCanonicalAction(actionRail?.[0]?.kind);
   return {
     activeStep,
     staticFallback: "Serve the dashboard locally for a fresh readout; use CLI for actions.",
@@ -68,9 +66,7 @@ export function buildMissionControl({
         title: "Setup",
         state: setupState,
         detail:
-          guidedSetup?.stage === "needs-setup"
-            ? guidedSetup.nextAction || ""
-            : "Session setup is readable.",
+          activeStep === "setup" ? actionRail?.[0]?.detail || "" : "Session setup is readable.",
         safeAction: "setup-plan",
         command: guidedSetup?.commands?.setup || commandMap.get("setup plan"),
         commandLabel: "Setup",
@@ -113,11 +109,13 @@ export function buildMissionControl({
       lastRunFingerprint: lastRun?.fingerprint || "",
       statusGuidance: lastRun?.statusGuidance || "",
       defaultDescription:
-        suggestedStatus === "discard"
-          ? "Describe the discarded packet"
-          : suggestedStatus === "checks_failed"
-            ? "Describe the failed checks"
-            : "Describe the kept change",
+        suggestedStatus === "measure"
+          ? "Describe the measurement"
+          : suggestedStatus === "discard"
+            ? "Describe the discarded packet"
+            : suggestedStatus === "checks_failed"
+              ? "Describe the failed checks"
+              : "Describe the kept change",
       asiTemplate: lastRun?.asiTemplate || {},
       requiresDescription: true,
       requiresConfirmation: true,

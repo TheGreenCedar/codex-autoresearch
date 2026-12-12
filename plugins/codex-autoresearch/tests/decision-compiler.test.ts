@@ -486,7 +486,7 @@ test("outcome is calculated from accepted metric semantics instead of an operato
     snapshotFixture({
       records: [
         minimizeContract,
-        candidateRecord({ run: 1, metric: 10, status: "measure" }),
+        qualifiedMeasure(1, "reference", "baseline"),
         candidateRecord({
           run: 2,
           metric: 8,
@@ -524,7 +524,7 @@ test("outcome is calculated from accepted metric semantics instead of an operato
     snapshotFixture({
       records: [
         minimizeContract,
-        candidateRecord({ run: 1, metric: 10, status: "measure" }),
+        qualifiedMeasure(1, "reference", "baseline"),
         candidateRecord({ run: 2, metric: 10, status: "discard" }),
       ],
     }),
@@ -1021,21 +1021,46 @@ function acceptedContractRecord(overrides: Record<string, unknown> = {}): Record
   };
 }
 
-function qualifiedMeasure(run: number, fingerprint: string, purpose = "candidate") {
+function qualifiedMeasure(run: number, fingerprint: string, purpose = "candidate", metric = 10) {
   return candidateRecord({
     run,
     status: "measure",
     runPurpose: purpose,
-    metric: 10,
+    metric,
     contractEvaluationEvidence: {
       contractDigest: "contract-a",
       candidateFingerprint: fingerprint,
       acceptedEvaluation: true,
       checksPassed: true,
-      metric: 10,
+      metric,
     },
   });
 }
+
+test("candidate repeats compare against the baseline or accepted keeps, never qualification measurements", () => {
+  const contract = acceptedContractRecord({ noise: { kind: "unknown", qualificationRepeats: 2 } });
+  const baseline = [
+    qualifiedMeasure(1, "reference", "baseline", 0.637966),
+    qualifiedMeasure(2, "reference", "candidate", 0.647614),
+  ];
+  const qualification = qualifiedMeasure(3, "candidate", "candidate", 0.072241);
+  const keep = { ...qualifiedMeasure(4, "candidate", "candidate", 0.089874), status: "keep" };
+  const outcome = (...records: Record<string, unknown>[]) =>
+    compileDecisionPlan(snapshotFixture({ records: [contract, ...records] }), []).outcome;
+
+  const result = outcome(...baseline, qualification, keep);
+  assert.equal(result.kind, "improved");
+  assert.equal(result.codeAcceptance, "accepted");
+  assert.equal(outcome(qualification, keep).kind, "uncompared");
+
+  const next = qualifiedMeasure(5, "other", "candidate", 0.1);
+  assert.equal(outcome(...baseline, qualification, keep, next).kind, "regressed");
+  assert.equal(
+    outcome(...baseline, { ...keep, evidenceStatus: "provisional" }, next).kind,
+    "improved",
+  );
+});
+
 test("noise qualification repeats do not masquerade as independent no-learning candidates", () => {
   const contract = acceptedContractRecord({ noise: { kind: "unknown", qualificationRepeats: 2 } });
   const reference = [

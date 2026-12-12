@@ -94,7 +94,7 @@ function formatScore(value: number | null | undefined): string {
 function formatAxisNumber(value: number, span: number | null): string {
   const absSpan = Math.abs(span ?? value);
   const digits = absSpan < 0.01 ? 3 : absSpan < 0.1 ? 2 : absSpan < 10 ? 1 : 0;
-  return value.toFixed(digits).replace(/\.?0+$/, "");
+  return String(Number(value.toFixed(digits)));
 }
 
 function axisUnitSuffix(unit: string | undefined, compactSuffix: string): string {

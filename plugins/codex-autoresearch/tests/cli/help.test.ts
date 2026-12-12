@@ -14,18 +14,28 @@ test("default help leads with the short happy path", () => {
 
   assert.match(
     help,
-    /prompt-plan -> direct \| setup -> state -> next -> log -> state -> finalize-preview/,
+    /prompt-plan -> direct \| setup -> new-segment -> state -> next -> log -> state -> finalize-preview/,
   );
-  assert.match(help, /Read-only planning:/);
-  assert.match(help, /setup-plan --cwd <project>/);
-  assert.match(help, /prompt-plan --cwd <project>/);
-  assert.match(help, /node scripts\/autoresearch\.mjs setup --cwd <project>/);
-  assert.match(help, /ledger-doctor --cwd <project> \[--json\] \[--repair --yes\]/);
-  assert.match(help, /setup-plan --cwd <project> .*--direction lower\|higher/);
-  assert.match(help, /setup --cwd <project> .*--direction lower\|higher/);
-  assert.match(help, /node scripts\/autoresearch\.mjs finalize-preview --cwd <project>/);
-  assert.ok(help.indexOf("setup-plan --cwd <project>") < help.indexOf("setup --cwd <project>"));
-  assert.ok(help.indexOf("prompt-plan --cwd <project>") < help.indexOf("setup --cwd <project>"));
+  assert.match(help, /<command> --cwd <project>/);
+  for (const name of [
+    "prompt-plan",
+    "setup-plan",
+    "setup",
+    "new-segment",
+    "state",
+    "next",
+    "log",
+    "finalize-preview",
+    "ledger-doctor",
+  ]) {
+    assert.ok(
+      help.split("\n").some((line) => line.trim().split(/\s+/)[0] === name),
+      name,
+    );
+  }
+  assert.doesNotMatch(help, /--secondary-metric-constraints/);
+  assert.match(renderCliHelp({ command: "setup" }), /--authoritative-check-paths/);
+  assert.match(renderCliHelp({ command: "new-segment" }), /--dry-run\|--yes/);
   assert.match(help, /Run `--help --all` for advanced diagnostics and maintainer commands\./);
   assert.doesNotMatch(help, /codex-goal-brief/);
   assert.doesNotMatch(help, /clear --cwd/);

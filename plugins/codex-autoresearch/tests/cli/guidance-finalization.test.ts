@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import {
+  bootstrapDashboardPayload,
+  validateLiveDashboardPayload,
+} from "../../dashboard/src/bootstrap.js";
+import { foldDashboardLedger } from "../../lib/dashboard-ledger.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -545,6 +550,10 @@ testIo(SHARED_FINALIZATION_SCOPE_TEST, async () => {
     assert.equal(capabilityStatus(statePlan, "run-packet"), "allowed");
     assert.equal((statePlan.parentDisposition as UnknownRecord).kind, "hand-back");
 
+    const preview = await runCli(["finalize-preview", "--cwd", dir, "--json-full"]);
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.equal(projectedPlan(JSON.parse(preview.stdout)).decisionId, statePlan.decisionId);
+
     const recommend = await runCli([
       "recommend-next",
       "--cwd",
@@ -580,6 +589,11 @@ testIo(SHARED_FINALIZATION_SCOPE_TEST, async () => {
     const dashboardPlan = projectedPlan(exportPayload.viewModel);
     assert.equal(dashboardPlan.decisionId, statePlan.decisionId);
     assert.equal(capabilityStatus(dashboardPlan, "finalize"), "recovery-only");
+    const { entries, analysisRecords } = await foldDashboardLedger(dir);
+    assert.ok(analysisRecords.some((row) => row.type === "experiment-contract-accepted"));
+    assert.ok(entries.some((row) => row.status === "keep"));
+    assert.equal(bootstrapDashboardPayload(entries, {}).ok, true);
+    assert.equal(validateLiveDashboardPayload({ ledgerEntries: entries }).ok, true);
     assert.equal(capabilityStatus(dashboardPlan, "run-packet"), "allowed");
   });
 });

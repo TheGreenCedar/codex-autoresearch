@@ -71,7 +71,7 @@ export interface CommandDefinition {
   compatibility?: CompatibilityCommand;
   conditionallyMutating?: boolean;
   dashboardRequiresDryRun?: boolean;
-  defaultHelp?: boolean;
+  defaultHelp?: string;
   description: string;
   decisionProtocol?: DecisionProtocolPolicy;
   decisionCapability?: DecisionCapability;
@@ -158,6 +158,17 @@ const SETUP_SOURCE_PROPERTIES = {
   trust_catalog: { type: "boolean" },
 } satisfies Record<string, JsonSchema>;
 
+const SETUP_PROPERTIES = {
+  working_dir: { type: "string" },
+  ...SETUP_SOURCE_PROPERTIES,
+  ...LOOP_INTENT_PROPERTIES,
+  ...UNSAFE_COMMAND_PROPERTY,
+  authoritative_check_paths: { type: "array", items: { type: "string" } },
+} satisfies Record<string, JsonSchema>;
+const SCOPE_OPTION = { name: "scope", key: "filesInScope", kind: "list" } as const;
+const SETUP_HELP =
+  "[--recipe <id>] [--catalog <path-or-url>] [--trust-catalog] [--direction lower|higher] [--benchmark-command <cmd>] [--benchmark-prints-metric true|false] [--checks-command <cmd>] [--authoritative-check-paths <paths>] [--scope <paths>] [--commit-paths <paths>] [--protected-benchmark-paths <paths>] [--shell bash|powershell] [--secondary-metric-constraints <rules>] [--secondary-metric-constraint-mode advisory|blocking] [--max-iterations <n>] [--packet-budget <n>] [--wall-clock-budget-seconds <n>] [--budget-note <text>]";
+
 const RESEARCH_LOOP_SETUP_PROPERTIES = {
   working_dir: { type: "string" },
   slug: { type: "string" },
@@ -215,15 +226,18 @@ export const commandTable = [
       "missingEssentials",
       "recommendedRecipe",
       "guidedFlow",
+      "comparisonBudget",
+      "firstRunChecklist",
       "nextStep",
       "gateQuality",
       "preflight",
     ],
-    defaultHelp: true,
+    defaultHelp: "Preview the commands and missing inputs.",
     help: [
-      "node scripts/autoresearch.mjs setup-plan --cwd <project> [--recipe <id>] [--catalog <path-or-url>] [--trust-catalog] [--name <name>] [--metric-name <name>] [--direction lower|higher] [--benchmark-command <cmd>] [--checks-command <cmd>] [--shell bash|powershell] [--commit-paths <paths>] [--protected-benchmark-paths <paths>] [--secondary-metric-constraints <rules>] [--secondary-metric-constraint-mode advisory|blocking] [--max-iterations <n>] [--packet-budget <n>] [--wall-clock-budget-seconds <n>] [--budget-note <text>]",
+      `node scripts/autoresearch.mjs setup-plan --cwd <project> [--name <name>] [--metric-name <name>] ${SETUP_HELP}`,
     ],
     cliOptions: [
+      SCOPE_OPTION,
       { name: "shell", key: "shell", kind: "string" },
       { name: "compact", key: "compact", kind: "boolean" },
     ],
@@ -231,12 +245,7 @@ export const commandTable = [
       "Return a read-only first-run setup readiness plan with missing fields, recipe suggestion, and next commands.",
     inputSchema: {
       type: "object",
-      properties: {
-        working_dir: { type: "string" },
-        ...SETUP_SOURCE_PROPERTIES,
-        ...LOOP_INTENT_PROPERTIES,
-        ...UNSAFE_COMMAND_PROPERTY,
-      },
+      properties: SETUP_PROPERTIES,
       required: ["working_dir"],
     },
   },
@@ -268,9 +277,10 @@ export const commandTable = [
     }),
     sessionLock: "none",
     help: [
-      "node scripts/autoresearch.mjs guide --cwd <project> [--recipe <id>] [--catalog <path-or-url>] [--trust-catalog] [--name <name>] [--metric-name <name>] [--direction lower|higher] [--benchmark-command <cmd>] [--checks-command <cmd>] [--shell bash|powershell] [--commit-paths <paths>] [--protected-benchmark-paths <paths>] [--secondary-metric-constraints <rules>] [--secondary-metric-constraint-mode advisory|blocking] [--max-iterations <n>] [--packet-budget <n>] [--wall-clock-budget-seconds <n>] [--budget-note <text>]",
+      `node scripts/autoresearch.mjs guide --cwd <project> [--name <name>] [--metric-name <name>] ${SETUP_HELP}`,
     ],
     cliOptions: [
+      SCOPE_OPTION,
       { name: "shell", key: "shell", kind: "string" },
       { name: "compact", key: "compact", kind: "boolean" },
     ],
@@ -283,13 +293,10 @@ export const commandTable = [
     inputSchema: {
       type: "object",
       properties: {
-        working_dir: { type: "string" },
-        ...SETUP_SOURCE_PROPERTIES,
-        ...LOOP_INTENT_PROPERTIES,
+        ...SETUP_PROPERTIES,
         start_dashboard: { type: "boolean" },
         port: { type: "number" },
         dashboard_refresh_seconds: { type: "number" },
-        ...UNSAFE_COMMAND_PROPERTY,
       },
       required: ["working_dir"],
     },
@@ -301,8 +308,16 @@ export const commandTable = [
     category: "setup",
     audience: "default",
     handler: "promptPlan",
-    outputFields: ["ok", "workDir", "fit", "directEvidence", "contractCandidate", "nextAction"],
-    defaultHelp: true,
+    outputFields: [
+      "ok",
+      "workDir",
+      "fit",
+      "directEvidence",
+      "contractCandidate",
+      "comparisonBudget",
+      "nextAction",
+    ],
+    defaultHelp: "Decide whether the request needs a loop.",
     help: ["node scripts/autoresearch.mjs prompt-plan --cwd <project> --prompt <text>"],
     cliOptions: [
       { name: "shell", key: "shell", kind: "string" },
@@ -539,46 +554,20 @@ export const commandTable = [
     category: "happy_path",
     audience: "default",
     handler: "setupSession",
-    outputFields: ["ok", "workDir", "files", "init"],
-    defaultHelp: true,
+    outputFields: ["ok", "workDir", "files", "init", "comparisonBudget", "firstRunChecklist"],
+    defaultHelp: "Prepare the experiment files for review.",
     help: [
-      "node scripts/autoresearch.mjs setup --cwd <project> --name <name> --metric-name <name> [--recipe <id>] [--catalog <path-or-url>] [--trust-catalog] [--direction lower|higher] [--benchmark-command <cmd>] [--benchmark-prints-metric true|false] [--checks-command <cmd>] [--shell bash|powershell] [--protected-benchmark-paths <paths>] [--secondary-metric-constraints <rules>] [--secondary-metric-constraint-mode advisory|blocking] [--max-iterations <n>] [--packet-budget <n>] [--wall-clock-budget-seconds <n>] [--budget-note <text>]",
+      `node scripts/autoresearch.mjs setup --cwd <project> --name <name> --metric-name <name> ${SETUP_HELP}`,
       "node scripts/autoresearch.mjs setup --cwd <project> --interactive",
     ],
-    cliOptions: [
-      { name: "interactive", key: "interactive", kind: "boolean" },
-      { name: "scope", key: "filesInScope", kind: "list" },
-    ],
+    cliOptions: [{ name: "interactive", key: "interactive", kind: "boolean" }, SCOPE_OPTION],
     description:
-      "Accept a complete loop contract, then create session files and the initial config record.",
+      "Create session files for review. Use new-segment to accept the experiment contract.",
     inputSchema: {
       type: "object",
       properties: {
-        working_dir: { type: "string" },
-        recipe_id: { type: "string" },
-        catalog: { type: "string" },
-        trust_catalog: { type: "boolean" },
-        name: { type: "string" },
-        goal: { type: "string" },
-        metric_name: { type: "string" },
-        metric_unit: { type: "string" },
-        direction: { type: "string", enum: ["lower", "higher"] },
-        benchmark_command: { type: "string" },
-        benchmark_prints_metric: { type: "boolean" },
-        checks_command: { type: "string" },
+        ...SETUP_PROPERTIES,
         shell: { type: "string", enum: ["bash", "powershell"] },
-        files_in_scope: { type: "array", items: { type: "string" } },
-        off_limits: { type: "array", items: { type: "string" } },
-        constraints: { type: "array", items: { type: "string" } },
-        secondary_metrics: { type: "array", items: { type: "string" } },
-        secondary_metric_constraints: { type: "array", items: { type: "string" } },
-        secondary_metric_constraint_mode: { type: "string", enum: ["advisory", "blocking"] },
-        protected_benchmark_paths: { type: "array", items: { type: "string" } },
-        commit_paths: { type: "array", items: { type: "string" } },
-        max_iterations: { type: "integer" },
-        packet_budget: { type: "integer" },
-        wall_clock_budget_seconds: { type: "integer" },
-        budget_note: { type: "string" },
         autonomy_mode: { type: "string", enum: ["guarded", "owner-autonomous", "manual"] },
         checks_policy: { type: "string", enum: ["always", "on-improvement", "manual"] },
         keep_policy: { type: "string", enum: ["primary-only", "primary-or-risk-reduction"] },
@@ -586,8 +575,6 @@ export const commandTable = [
         overwrite: { type: "boolean" },
         create_checks: { type: "boolean" },
         skip_init: { type: "boolean" },
-        allow_unsafe_command: { type: "boolean" },
-        quality_constraints: { type: "array", items: { type: "object" } },
       },
       required: ["working_dir"],
     },
@@ -851,7 +838,7 @@ export const commandTable = [
     decisionProtocol: "session-mutation",
     category: "happy_path",
     audience: "default",
-    defaultHelp: true,
+    defaultHelp: "Track a changing investigation under one budget.",
     outputFields: ["ok", "workDir", "outcomeId", "revision", "authorization", "budget"],
     help: [
       "node scripts/autoresearch.mjs outcome start|adopt --cwd <project> --contract-file <outcome.json>",
@@ -914,7 +901,7 @@ export const commandTable = [
       "commandHint",
       "continuation",
     ],
-    defaultHelp: true,
+    defaultHelp: "Run one approved measurement.",
     help: [
       "node scripts/autoresearch.mjs next --cwd <project> --action-file <action.json> | --resume <execution-id>",
       "node scripts/autoresearch.mjs next --cwd <project> [--compact] [--command <cmd>|--command-file <path>] [--packet-env-file <path>] [--packet-env-mode minimal|inherit] [--timeout-seconds <n>] [--allow-fixed-control-rerun]",
@@ -991,7 +978,7 @@ export const commandTable = [
       "delivery",
       "artifact",
     ],
-    defaultHelp: true,
+    defaultHelp: "Record the result and return the next decision.",
     help: [
       "node scripts/autoresearch.mjs log --cwd <project> --observation-file <observation.json>",
       "node scripts/autoresearch.mjs log --cwd <project> (--metric <n>|--from-last) --status keep|discard|crash|checks_failed|measure --description <text> [--metrics <json>|--metrics-file <path>] [--asi <json>|--asi-json-file <path>] [--learning <json>|--learning-json-file <path>] [--failure <json>|--failure-json-file <path>] [--evidence-status accepted|rejected|provisional|superseded] [--commit <hash>] [--commit-paths <paths>] [--allow-add-all] [--revert-paths <paths>]",
@@ -1072,7 +1059,7 @@ export const commandTable = [
       "packetDiagnostics",
       "report",
     ],
-    defaultHelp: true,
+    defaultHelp: "Read the decision with --report.",
     help: [
       "node scripts/autoresearch.mjs state --cwd <project> [--compact] [--report] [--json-full]",
     ],
@@ -1109,7 +1096,7 @@ export const commandTable = [
       "repair",
       "warnings",
     ],
-    defaultHelp: true,
+    defaultHelp: "Inspect the session history.",
     help: ["node scripts/autoresearch.mjs ledger-doctor --cwd <project> [--json] [--repair --yes]"],
     conditionallyMutating: true,
     resolveActionPolicy: (args) => (enabledArg(args.repair) ? "artifact_write" : "read"),
@@ -1239,7 +1226,7 @@ export const commandTable = [
       "evidenceReceipt",
     ],
     cliOptions: [{ name: "json-full", key: "jsonFull", kind: "boolean" }],
-    defaultHelp: true,
+    defaultHelp: "Review the patch and its evidence.",
     help: [
       "node scripts/autoresearch.mjs finalize-preview --cwd <project> [--trunk main] [--progress] [--json-full]",
     ],
@@ -1411,6 +1398,7 @@ export const commandTable = [
     category: "advanced",
     audience: "advanced",
     handler: "newSegment",
+    defaultHelp: "Review with --dry-run before accepting with --yes.",
     outputFields: ["ok", "workDir", "dryRun", "entry"],
     help: [
       "node scripts/autoresearch.mjs new-segment --cwd <project> [--reason <text>] [--metric-name <name>] [--metric-unit <unit>] [--direction lower|higher] [--benchmark-command <cmd>] [--checks-command <cmd>] [--packet-env-file <path>] [--packet-env-mode minimal|inherit] [--dry-run|--yes]",
@@ -1610,7 +1598,7 @@ export const commandTable = [
       "continuation",
       "explanation",
     ],
-    defaultHelp: true,
+    defaultHelp: "Diagnose a blocker.",
     help: [
       "node scripts/autoresearch.mjs doctor --cwd <project> [--command <cmd>] [--check-benchmark] [--revalidate-catalog] [--allow-fixed-control-rerun] [--explain] [--json-full]",
       "node scripts/autoresearch.mjs doctor hooks",

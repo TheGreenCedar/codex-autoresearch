@@ -4,7 +4,12 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 
-import { buildEvidenceRegistry, isAcceptedCurrentRun } from "./evidence-registry.js";
+import {
+  buildEvidenceRegistry,
+  isAcceptedCurrentRun,
+  isCurrentMeasurement,
+  verifiedMeasurementFingerprint,
+} from "./evidence-registry.js";
 import { buildBudgetStatus, packetBudgetUsage } from "./benchmark/budget-contract.js";
 import { buildProductClaimCoverage, evidenceTextFromRun } from "./product-claim-coverage.js";
 import {
@@ -124,6 +129,31 @@ export function hasFiniteMetric(run: RunRecord | null | undefined): boolean {
 
 export function isBaselineEligibleMetricRun(run: RunRecord | null | undefined): boolean {
   return hasFiniteMetric(run) && !isFailureStatus(run?.status);
+}
+
+function isCheckedBaseline(run: RunRecord): boolean {
+  return (
+    run.runPurpose === "baseline" &&
+    run.status === "measure" &&
+    run.evaluationAuthority === "accepted-contract" &&
+    verifiedMeasurementFingerprint(
+      run,
+      run.experimentContractDigest ?? run.contractEvaluationEvidence?.contractDigest,
+    ) != null
+  );
+}
+
+// Keep the first finite legacy/manual reference unless a checked baseline supersedes it.
+export function selectBaselineRun<T extends RunRecord>(baseline: T | null, run: T): T | null {
+  if (!isBaselineEligibleMetricRun(run) || !isCurrentMeasurement(run)) return baseline;
+  if (isCheckedBaseline(run)) return baseline && isCheckedBaseline(baseline) ? baseline : run;
+  if (run.evaluationAuthority === "accepted-contract" && run.runPurpose === "baseline")
+    return baseline;
+  return baseline ?? run;
+}
+
+function baselineMetric(runs: RunRecord[]): number | null {
+  return finiteMetric(runs.reduce<RunRecord | null>(selectBaselineRun, null)?.metric);
 }
 
 export async function pathExists(filePath: string): Promise<boolean> {
@@ -248,7 +278,7 @@ function evidenceTrack(runs: RunRecord[], direction: Direction | string) {
   return {
     count: runs.length,
     kept: kept.length,
-    baseline: finiteMetric(runs.find(isBaselineEligibleMetricRun)?.metric),
+    baseline: baselineMetric(runs),
     best: finiteMetric(bestRun?.metric),
     bestRun: bestRun || null,
     latest: runs.at(-1) || null,
@@ -269,10 +299,12 @@ function median(values: number[]): number {
 export function computeConfidence(runs: RunRecord[], direction: Direction | string): number | null {
   const values = runs
     .filter(isBaselineEligibleMetricRun)
+    .filter(isCurrentMeasurement)
     .map((run) => finiteMetric(run.metric))
     .filter((value): value is number => value != null);
   if (values.length < 3) return null;
-  const baseline = values[0];
+  const baseline = baselineMetric(runs);
+  if (baseline == null) return null;
   const best = bestKeptMetric(runs, direction);
   if (best == null || best === baseline) return null;
   const med = median(values);
@@ -286,7 +318,7 @@ export function currentState(workDir: string): SessionState {
   return stateFromSessionRecords(workDir, readJsonl(workDir));
 }
 
-export function stateFromSessionRecords(workDir: string, entries: LooseObject[]): SessionState {
+export function sessionLedger(entries: readonly LooseObject[]) {
   let config: StateConfig = {
     name: null,
     goal: "",
@@ -347,8 +379,24 @@ export function stateFromSessionRecords(workDir: string, entries: LooseObject[])
     }
   }
   const current = results.filter((run) => run.segment === segment);
-  const baseline = finiteMetric(current.find(isBaselineEligibleMetricRun)?.metric);
+  const baseline = baselineMetric(current);
   const best = bestKeptMetric(current, config.bestDirection);
+  return {
+    config,
+    activeConfigEntry,
+    previousConfigEntry,
+    metricSemanticsWarning,
+    segment,
+    results,
+    current,
+    baseline,
+    best,
+  };
+}
+
+export function stateFromSessionRecords(workDir: string, entries: LooseObject[]): SessionState {
+  const ledger = sessionLedger(entries);
+  const { config, results, current } = ledger;
   const historicalBest = bestMetricRun(
     results.filter((run) => isAcceptedCurrentRun(run)),
     config.bestDirection,
@@ -367,15 +415,7 @@ export function stateFromSessionRecords(workDir: string, entries: LooseObject[])
     (run) => isAcceptedCurrentRun(run) && isPromotionGradeRun(run),
   );
   return {
-    config,
-    activeConfigEntry,
-    previousConfigEntry,
-    metricSemanticsWarning,
-    segment,
-    results,
-    current,
-    baseline,
-    best,
+    ...ledger,
     historicalBest: bestRunSummary(historicalBest),
     confidence,
     confidenceStatistic: { kind: "movement-history-mad-ratio", isStatisticalConfidence: false },

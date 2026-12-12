@@ -119,7 +119,8 @@ test("next writes a reusable last-run packet and log can consume it", async () =
     assert.equal(packet.decision.rawSuggestedStatus, "measure");
     assert.equal(packet.decision.safeSuggestedStatus, "measure");
     assert.equal(packet.decision.promotion.label, "exploratory");
-    assert.match(packet.decision.statusGuidance, /baseline or diagnostic packet/);
+    assert.equal(packet.run.runPurpose, "baseline");
+    assert.equal(packet.run.contractKeepEligibility.eligible, false);
     assert.equal(packet.decision.diversityGuidance, null);
     assert.equal(packet.decision.asiTemplate.lane, "");
     assert.match(packet.packetEvidence.packetId, /^packet-/);
@@ -248,6 +249,15 @@ test("successful last-run packets require explicit status and suggest discard fo
       direction: "lower",
       benchmarkCommand: command,
     });
+    const accepted = await runCli([
+      "new-segment",
+      "--cwd",
+      dir,
+      "--reason",
+      "Use a deterministic reference",
+      "--yes",
+    ]);
+    assert.equal(accepted.code, 0, accepted.stderr);
     const baseline = await runCli([
       "log",
       "--cwd",
@@ -726,7 +736,7 @@ test("owner-autonomous runs return continuation instead of handing control back"
     ]);
     assert.equal(log.code, 0, log.stderr);
     const payload = JSON.parse(log.stdout);
-    assert.equal(payload.resultingDecision.action.kind, "direct-work");
+    assert.equal(payload.resultingDecision.action.kind, "run-baseline");
     assert.equal(payload.resultingDecision.capabilities["run-packet"], "allowed");
     assert.equal(payload.resultingDecision.capabilities.finalize, "blocked");
     assert.equal(payload.resultingDecision.loopDisposition.shouldContinue, true);
@@ -770,7 +780,7 @@ test("guarded sessions with active budgets keep continuation non-final", async (
     assert.equal(statePayload.activeBudget, true);
     assert.equal(statePayload.shouldContinue, true);
     assert.match(statePayload.commands.next, /--compact/);
-    assert.equal(statePayload.decisionPlanProjection.action.kind, "direct-work");
+    assert.equal(statePayload.decisionPlanProjection.action.kind, "run-baseline");
     assert.equal(statePayload.decisionPlanProjection.capabilities["run-packet"], "allowed");
     assert.equal(statePayload.decisionPlanProjection.capabilities.finalize, "blocked");
     assert.equal(statePayload.decisionPlanProjection.loopDisposition.shouldContinue, true);

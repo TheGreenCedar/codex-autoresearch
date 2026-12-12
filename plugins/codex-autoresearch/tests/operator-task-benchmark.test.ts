@@ -62,6 +62,8 @@ const validObservations: Record<OperatorTaskCase, Record<string, unknown>> = {
     firstUse: {
       completeDisposition: "run-loop",
       completeSessionRelation: "none",
+      comparisonMinimum: 4,
+      comparisonShortfall: 0,
       incompleteDisposition: "needs-user",
       discoveryMode: "read-only",
       discoveryAccepted: false,
@@ -159,6 +161,8 @@ test("decision consistency rejects unusable first-use routing and implicit accep
   for (const mutation of [
     { completeDisposition: "continue-direct" },
     { completeSessionRelation: "replacement-requested" },
+    { comparisonMinimum: 1 },
+    { comparisonShortfall: 1 },
     { discoveryFields: [] },
     { discoveryAccepted: true },
     { createdFiles: true },

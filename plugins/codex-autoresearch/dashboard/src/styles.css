@@ -673,21 +673,37 @@ p {
   text-wrap: balance;
 }
 
-.decision-title {
-  margin-top: 5px;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 850;
-  line-height: 1.3;
-  text-wrap: pretty;
+#decision-envelope-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+#decision-status {
+  font-size: 13px;
+  text-transform: none;
+}
+
+#next-action-detail {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.decision-comparison {
+  display: grid;
+  gap: 4px;
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+  color: var(--teal-dark);
 }
 
 .operator-decision-summary {
   display: grid;
-  grid-template-columns: minmax(110px, 0.45fr) minmax(170px, 0.8fr) minmax(240px, 1.45fr) minmax(
-      220px,
-      1.3fr
-    );
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin: 12px 0 0;
 }
@@ -751,37 +767,6 @@ p {
   border-radius: 4px;
   outline: 3px solid var(--focus-ring);
   outline-offset: 3px;
-}
-
-.decision-envelope-card {
-  display: grid;
-  gap: 4px;
-  max-width: 760px;
-  margin-top: 12px;
-  border: 1px solid rgba(13, 148, 136, 0.35);
-  border-radius: 8px;
-  background: var(--primary-bg);
-  padding: 10px 12px;
-}
-
-.decision-envelope-card span {
-  color: var(--teal-dark);
-  font-size: 11px;
-  font-weight: 900;
-  text-transform: uppercase;
-}
-
-.decision-envelope-card strong {
-  color: var(--ink);
-  font-size: 15px;
-  line-height: 1.25;
-}
-
-.decision-envelope-card em {
-  color: var(--muted);
-  font-size: 12px;
-  font-style: normal;
-  font-weight: 750;
 }
 
 .evidence-chips {
@@ -1009,18 +994,9 @@ p {
 }
 
 .decision-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 14px;
+  margin: 12px 0 0;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 800;
-}
-
-.decision-meta span {
-  border-top: 1px solid var(--soft-line);
-  padding-top: 8px;
 }
 
 .decision-list {
@@ -3097,7 +3073,6 @@ p {
   color: var(--ink);
 }
 
-.dark-theme .decision-envelope-card,
 .dark-theme .signal-strip,
 .dark-theme .strategy-lane-card,
 .dark-theme .evidence-chip {

@@ -27,7 +27,7 @@ test("setup-plan, recipes, and recipe-backed setup are wired through the CLI", a
     assert.match(planPayload.guideCommand, / guide /);
     assert.deepEqual(
       planPayload.guidedFlow.map((step) => step.step),
-      ["setup", "benchmark-lint", "doctor", "baseline", "log"],
+      ["setup", "review", "accept", "state"],
     );
 
     const recipes = await runCli(["recipes", "list"]);

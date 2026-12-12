@@ -27,7 +27,7 @@ import { evaluateSecondaryMetricConstraints } from "../benchmark/multi-metric-co
 import {
   acceptedExperimentContractForEvidenceValidation,
   contractNoiseSamples,
-  contractReferenceSamples,
+  contractReference,
   contractCandidateFingerprintForWorkDir,
   contractDerivationError,
   deriveExperimentContract,
@@ -327,6 +327,7 @@ export async function logExperiment(
             candidateFingerprint,
             metric: evaluatedMetric,
           });
+    const { referenceMetric, referenceSamples } = contractReference(accepted, stateBefore);
     const keepEligibility = evaluateContractKeepEligibility(accepted, {
       purpose: runPurpose,
       evaluationAuthority,
@@ -335,13 +336,9 @@ export async function logExperiment(
       checkOutcomes,
       completedRepeats: noiseSamples.length,
       noiseSamples,
-      referenceSamples: contractReferenceSamples(
-        accepted,
-        stateBefore.current,
-        finiteMetric(stateBefore.best ?? stateBefore.baseline),
-      ),
+      referenceSamples,
       metric: evaluatedMetric,
-      referenceMetric: finiteMetric(stateBefore.best ?? stateBefore.baseline),
+      referenceMetric,
     });
     if (status === "keep" && !keepEligibility.eligible) {
       throw new Error(

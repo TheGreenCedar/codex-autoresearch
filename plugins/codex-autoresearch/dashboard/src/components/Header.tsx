@@ -205,8 +205,8 @@ export function Header({
             <p className="static-share-guidance" id="static-share-guidance">
               <strong>Static export</strong>
               <span>
-                Share this HTML file, or run <code translate="no">serve --cwd &lt;project&gt;</code>{" "}
-                for a refreshable HTTP URL.
+                Share this HTML file. For live updates, use{" "}
+                <code translate="no">serve --cwd &lt;project&gt;</code>.
               </span>
             </p>
           ) : null}

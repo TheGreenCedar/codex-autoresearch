@@ -44,6 +44,13 @@ export function compactDashboardTransportViewModel(value: LooseObject): LooseObj
   if (!viewModel) return {};
   const compacted = {
     ...viewModel,
+    // Static exports strip finalizePreview along with all command fields.
+    finalizationChecklist: Array.isArray(viewModel.finalizationChecklist)
+      ? {
+          ready: recordOrNull(viewModel.finalizePreview)?.ready === true,
+          items: viewModel.finalizationChecklist,
+        }
+      : viewModel.finalizationChecklist,
     experimentMemory: compactExperimentMemoryForTransport(viewModel.experimentMemory),
     portfolio: compactPortfolioForTransport(viewModel.portfolio),
     partialResults: compactPartialResultsForTransport(viewModel.partialResults),

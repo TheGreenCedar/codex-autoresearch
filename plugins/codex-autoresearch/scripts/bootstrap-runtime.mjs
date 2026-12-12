@@ -661,8 +661,8 @@ async function sourceRuntimeFreshByGit(pluginRoot, targetMtime) {
   } catch {
     return null;
   }
-  const [repoRootResult, headPathResult, indexPathResult, status] = await Promise.all([
-    runCapture("git", ["rev-parse", "--show-toplevel"], { cwd: pluginRoot }).catch(() => null),
+  const [prefixResult, headPathResult, indexPathResult, status] = await Promise.all([
+    runCapture("git", ["rev-parse", "--show-prefix"], { cwd: pluginRoot }).catch(() => null),
     runCapture("git", ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"], {
       cwd: pluginRoot,
     }).catch(() => null),
@@ -687,8 +687,9 @@ async function sourceRuntimeFreshByGit(pluginRoot, targetMtime) {
     ).catch(() => null),
   ]);
   if (
-    !repoRootResult ||
-    repoRootResult.code !== 0 ||
+    !prefixResult ||
+    prefixResult.code !== 0 ||
+    !prefixResult.stdout ||
     !headPathResult ||
     headPathResult.code !== 0 ||
     !indexPathResult ||
@@ -698,15 +699,14 @@ async function sourceRuntimeFreshByGit(pluginRoot, targetMtime) {
   )
     return null;
 
-  const repoRootText = gitScalar(repoRootResult.stdout);
   const headPathText = gitScalar(headPathResult.stdout);
   const indexPathText = gitScalar(indexPathResult.stdout);
-  if (!repoRootText || !headPathText || !indexPathText) return null;
+  if (!headPathText || !indexPathText) return null;
 
   const dirty = dirtyRuntimeSourcePaths({
     pluginRoot,
     parsePorcelainV1Z,
-    repoRoot: repoRootText,
+    prefix: gitScalar(prefixResult.stdout),
     stdout: status.stdout,
   });
   if (!(await Promise.all(dirty.roots.map((root) => fileExists(root)))).every(Boolean))
@@ -719,15 +719,17 @@ async function sourceRuntimeFreshByGit(pluginRoot, targetMtime) {
   return Math.max(0, ...markerMtimes) < targetMtime;
 }
 
-function dirtyRuntimeSourcePaths({ parsePorcelainV1Z, pluginRoot, repoRoot, stdout }) {
+function dirtyRuntimeSourcePaths({ parsePorcelainV1Z, pluginRoot, prefix, stdout }) {
   const paths = new Set();
   const roots = new Set();
   for (const entry of parsePorcelainV1Z(stdout)) {
     const { status } = entry;
     for (const gitPath of entry.paths) {
-      const absolutePath = path.resolve(repoRoot, gitPath.replace(/\//g, path.sep));
-      const relativePath = slashPath(path.relative(pluginRoot, absolutePath));
+      // Porcelain paths and --show-prefix share Git's spelling even when Node sees a path alias.
+      if (!gitPath.startsWith(prefix)) continue;
+      const relativePath = gitPath.slice(prefix.length);
       if (!isRuntimeSourcePath(relativePath)) continue;
+      const absolutePath = path.join(pluginRoot, relativePath);
       paths.add(absolutePath);
       if (/[DRCT]/.test(status)) {
         const sourceDirectory = SOURCE_RUNTIME_DIRECTORIES.find((dir) =>
@@ -764,10 +766,6 @@ export function isRuntimeSourcePath(relativePath) {
     ((relativePath.startsWith("lib/") || relativePath.startsWith("scripts/")) &&
       relativePath.endsWith(".ts"))
   );
-}
-
-function slashPath(value) {
-  return String(value || "").replace(/\\/g, "/");
 }
 
 async function newestSourceMtime(pluginRoot) {
