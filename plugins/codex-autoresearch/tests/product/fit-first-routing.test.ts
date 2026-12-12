@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 
 import { classifyFit } from "../../lib/fit-gate.js";
+import { outcomeStateLocation, startOutcome } from "../../lib/outcome-store.js";
+import { governedFixture } from "../helpers/outcome-fixtures.js";
 import { runCli, withTempDir } from "./helpers.js";
 
 const completeLegacySession = {
@@ -28,8 +30,8 @@ const acceptedChecksCommand =
     ? "powershell -NoProfile -ExecutionPolicy Bypass -File ./autoresearch.checks.ps1"
     : "bash ./autoresearch.checks.sh";
 
-async function promptPlan(dir: string, prompt: string) {
-  const result = await runCli(["prompt-plan", "--cwd", dir, "--prompt", prompt]);
+async function promptPlan(dir: string, prompt: string, ...options: string[]) {
+  const result = await runCli(["prompt-plan", "--cwd", dir, "--prompt", prompt, ...options]);
   assert.equal(result.code, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -352,6 +354,129 @@ test("prompt-plan keeps one-off bugs and research outside a loop without inventi
     );
     assertAssistOnly(research);
     assert.doesNotMatch(JSON.stringify(research), /retrieval_constraint/i);
+  });
+});
+
+test("delegated investigations require sustained work, not a research keyword", () => {
+  for (const prompt of [
+    "Start a bounded investigation into stale results.",
+    "Research the alternatives autonomously until one passes the checks.",
+    "Keep trying different approaches until the import works.",
+    "Try different strategies. Keep going until blocked.",
+    "@Codex Autoresearch keep searching for a working solution until you are blocked.",
+    "Why don’t you automatically research alternatives until you get stuck?",
+    "Investigate the failures. Only ask me if you get blocked.",
+    "Research alternatives autonomously. Do not run paid sessions.",
+    "Can you automatically research this and only contact me when stuck?",
+    "Why did we pause? Test it with and without caching and keep going. Only bother me when truly stuck.",
+  ]) {
+    assert.equal(classifyFit({ prompt, session: null }).disposition, "plan-investigation", prompt);
+  }
+  for (const prompt of [
+    "Research these options and summarize them.",
+    "Explain how to automatically research this until blocked.",
+    "Review this example: start a bounded investigation.",
+    "Can you explain how to research this autonomously?",
+    "Research how to automatically restart a job and summarize your findings.",
+    "Please review the plan to start a bounded investigation.",
+    "Do not investigate. Test it once and keep going.",
+    "Test this one patch automatically.",
+    "Investigate why the app restarts automatically.",
+    "Fix the bug where research papers are automatically deleted.",
+    "Tell me how to start a bounded investigation.",
+    "What does it mean to run an investigation?",
+    "Build a bot to automatically research markets.",
+    "Fix the crash in the research menu. Keep going.",
+    "Write a sample prompt asking to start an investigation.",
+    "Do not plan an investigation.",
+    "Review an investigation that keeps trying alternatives until blocked.",
+    "Read-only. Investigate this autonomously.",
+    "Don’t automatically research this. Give me the current results.",
+    "Please do not start a bounded investigation.",
+    "Fix the typo. Only ask me if blocked.",
+    "Keep going.",
+    'Translate "keep trying different approaches until it works" into French.',
+    "Fix the help text.\nBenchmark: echo 'automatically research this until blocked'",
+  ]) {
+    assert.equal(classifyFit({ prompt, session: null }).disposition, "continue-direct", prompt);
+  }
+  assert.equal(
+    classifyFit({
+      prompt: "Run a measured loop for 5 iterations. Investigate alternatives autonomously.",
+      session: null,
+    }).disposition,
+    "needs-user",
+  );
+});
+
+test("prompt-plan can use conversational context without overriding restrictions or loop contracts", async () => {
+  await withTempDir("fit-investigation-context", async (dir) => {
+    const prompt = "Pick up where we left off and try the next idea.";
+    assertAssistOnly(await promptPlan(dir, prompt));
+    const plan = await promptPlan(dir, prompt, "--investigation");
+    assert.equal(plan.nextAction.kind, "prepare-outcome");
+    for (const restriction of ["Read-only.", "Don't investigate.", "Explain the options."]) {
+      assertAssistOnly(await promptPlan(dir, restriction, "--investigation"));
+    }
+    const loop = await promptPlan(dir, "Run a measured loop.", "--investigation");
+    assert.equal(loop.fit.disposition, "needs-user");
+    assert.deepEqual(await directorySnapshot(dir), {});
+  });
+});
+
+test("prompt-plan prepares an investigation without granting budget, adopting or starting", async () => {
+  await withTempDir("fit-investigation", async (dir) => {
+    for (const [legacy, prompt] of [
+      [
+        false,
+        "Try several options. Why don't you automatically research this and only bother me when stuck?",
+      ],
+      [true, "Investigate this autonomously for up to 6 actions."],
+    ] as const) {
+      if (legacy) await writeLegacySession(dir);
+      const before = await directorySnapshot(dir);
+      const plan = await promptPlan(dir, prompt);
+      assert.equal(plan.fit.disposition, "plan-investigation");
+      assert.equal(plan.nextAction.kind, "prepare-outcome");
+      assert.deepEqual(plan.nextAction.budgetOptions, ["actions", "executionSeconds", "deadline"]);
+      for (const key of ["contractCandidate", "directEvidence", "comparisonBudget", "budget"]) {
+        assert.equal(key in plan, false);
+      }
+      assert.deepEqual(await directorySnapshot(dir), before);
+    }
+  });
+});
+
+test("prompt-plan sends an existing investigation to state and fails closed on damaged evidence", async () => {
+  await withTempDir("fit-investigation-existing", async (dir) => {
+    await startOutcome(dir, governedFixture(dir));
+    const before = await directorySnapshot(dir);
+    for (const prompt of [
+      "Resume our investigation.",
+      "Keep going.",
+      "Keep going, same budget.",
+      "Continue investigating.",
+      "Run a measured loop.",
+      "Run 5 measured iterations.\nBenchmark: npm test\nMetric: seconds, lower is better\nChecks: npm test\nScope: src/",
+    ]) {
+      const plan = await promptPlan(dir, prompt);
+      assert.equal(plan.nextAction.kind, "inspect-outcome");
+      assert.equal(plan.nextAction.command, "state");
+      assert.equal("budgetOptions" in plan.nextAction, false);
+      assert.equal("comparisonBudget" in plan, false);
+    }
+    assertAssistOnly(await promptPlan(dir, "Explain the results so far."));
+    assert.deepEqual(await directorySnapshot(dir), before);
+    await writeFile((await outcomeStateLocation(dir)).path, "{}", "utf8");
+    const damaged = await runCli([
+      "prompt-plan",
+      "--cwd",
+      dir,
+      "--prompt",
+      "Resume the investigation.",
+    ]);
+    assert.notEqual(damaged.code, 0);
+    assertAssistOnly(await promptPlan(dir, "Review the documentation."));
   });
 });
 

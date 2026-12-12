@@ -1,4 +1,4 @@
 interface:
   display_name: "Codex Autoresearch"
-  short_description: "Run measured, resumable improvement loops"
-  default_prompt: "Use $codex-autoresearch to classify fit before repository discovery. Continue directly with the evidence capsule unless the request explicitly defines a complete repeated measured loop; ask only for exact missing contract fields and leave unrelated sessions untouched."
+  short_description: "Investigate alternatives or run a measured comparison"
+  default_prompt: "Use $codex-autoresearch to choose direct work, a bounded investigation or a measured loop before repository discovery. Preserve the accepted objective, evidence and remaining budget across attempts. Ask only for missing decisions."

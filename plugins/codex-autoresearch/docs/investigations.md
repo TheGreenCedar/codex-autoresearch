@@ -1,6 +1,8 @@
 # Bounded investigations
 
-An outcome records what you want, what Codex may change, the available resources, and the evidence needed for delivery. Individual investigations can fail without replacing that objective. Codex chooses the method; Autoresearch preserves the accepted boundaries and results.
+“Research the possible causes and summarize them” asks for an answer. “Keep investigating until you can reproduce the failure” delegates a search. The second request gets an investigation plan even if you haven’t chosen a benchmark.
+
+`prompt-plan` creates no files and spends no allowance. Use `--investigation` when the request depends on earlier turns. For an existing outcome, check `state` for the objective, remaining allowance and next permitted action. A new approach still counts against the same budget.
 
 An investigation requires an explicit action limit, execution-time limit, or deadline. There is no automatic allowance. Model-token and monetary estimates remain advisory without a trusted host or provider cap. Unavailable consumption stays unknown.
 

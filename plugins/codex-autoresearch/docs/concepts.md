@@ -6,7 +6,7 @@ You do not need this glossary to start. Use it when a command or dashboard label
 
 | Term | Meaning |
 | --- | --- |
-| **Fit decision** | The read-only route taken before repository discovery: continue directly, ask for missing or conflicting contract inputs, or run a loop. |
+| **Fit decision** | Before repository discovery, choose direct work, plan an investigation, ask for missing inputs or propose a measured loop. |
 | **Direct evidence capsule** | The assist-only path: state the outcome and uncertainty, gather the cheapest useful evidence, do the task, verify it, and bound the claim without creating Autoresearch state. |
 | **Experiment contract** | The accepted goal, repository and checkout identity, typed metric, evaluator, independent checks, scope, noise, keep and stop rules, and budgets. It is the sole execution authority. |
 | **DecisionPlan** | The canonical phase, action, blocker, loop and parent dispositions, contract and evaluator identities, capabilities, and required evidence compiled from one coherent snapshot. |

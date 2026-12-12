@@ -167,6 +167,8 @@ const observationValidators: Record<
       firstUse.comparisonMinimum !== 4 ||
       firstUse.comparisonShortfall !== 0 ||
       firstUse.incompleteDisposition !== "needs-user" ||
+      firstUse.investigationDisposition !== "plan-investigation" ||
+      firstUse.investigationAction !== "prepare-outcome" ||
       firstUse.discoveryMode !== "read-only" ||
       firstUse.discoveryAccepted !== false ||
       JSON.stringify(firstUse.discoveryFields) !== JSON.stringify(["checks_command", "scope"]) ||
@@ -180,6 +182,7 @@ const observationValidators: Record<
     const governed = asRecord(observations.governed, "governed investigation");
     if (
       governed.ticketId !== "A1" ||
+      governed.continuation !== "inspect-outcome" ||
       governed.resumedId !== "A1" ||
       governed.validity !== "valid" ||
       governed.conclusion !== "refuted" ||
@@ -420,6 +423,20 @@ async function decisionConsistency(root: string): Promise<Record<string, unknown
     ),
   );
   const completeFit = asRecord(complete.fit, "complete first-use fit");
+  const investigation = expectJsonSuccess(
+    await runNode(
+      cli,
+      [
+        "prompt-plan",
+        "--cwd",
+        cwd,
+        "--prompt",
+        "Keep exploring alternatives until you get blocked.",
+      ],
+      pluginRoot,
+      env,
+    ),
+  );
   const incompleteFit = asRecord(incomplete.fit, "incomplete first-use fit");
   const discovery = nestedRecord(incomplete, "nextAction", "discovery");
   const budget = asRecord(complete.comparisonBudget, "first comparison budget");
@@ -429,6 +446,8 @@ async function decisionConsistency(root: string): Promise<Record<string, unknown
     completeDisposition: completeFit.disposition,
     completeSessionRelation: completeFit.sessionRelation,
     incompleteDisposition: incompleteFit.disposition,
+    investigationDisposition: nestedRecord(investigation, "fit").disposition,
+    investigationAction: nestedRecord(investigation, "nextAction").kind,
     discoveryMode: discovery.mode,
     discoveryAccepted: discovery.accepted,
     discoveryFields: discovery.fields,
@@ -585,6 +604,9 @@ async function governedInvestigation(
       env,
     ),
   );
+  const followUp = expectJsonSuccess(
+    await runNode(cli, ["prompt-plan", "--cwd", cwd, "--prompt", "Keep going."], pluginRoot, env),
+  );
   const read = expectJsonSuccess(await runNode(cli, ["state", "--cwd", cwd], pluginRoot, env));
   const action = JSON.parse(await fsp.readFile(actionFile, "utf8"));
   const confirmedAction = {
@@ -674,6 +696,7 @@ async function governedInvestigation(
     deliveredEndpoint: nestedRecord(completed, "delivery").status,
     deliveryReceiptId: nestedRecord(delivered, "delivery").id,
     ticketId: nestedRecord(next, "actionTicket").id,
+    continuation: nestedRecord(followUp, "nextAction").kind,
     resumedId: nestedRecord(resumed, "execution").id,
     validity: nestedRecord(logged, "evidence", "result").validity,
     conclusion: nestedRecord(logged, "evidence", "result").conclusion,

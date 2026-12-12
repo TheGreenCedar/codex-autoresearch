@@ -47,6 +47,7 @@ const validObservations: Record<OperatorTaskCase, Record<string, unknown>> = {
     dashboardCommandOmitted: true,
     governed: {
       ticketId: "A1",
+      continuation: "inspect-outcome",
       resumedId: "A1",
       validity: "valid",
       conclusion: "refuted",
@@ -65,6 +66,8 @@ const validObservations: Record<OperatorTaskCase, Record<string, unknown>> = {
       comparisonMinimum: 4,
       comparisonShortfall: 0,
       incompleteDisposition: "needs-user",
+      investigationDisposition: "plan-investigation",
+      investigationAction: "prepare-outcome",
       discoveryMode: "read-only",
       discoveryAccepted: false,
       discoveryFields: ["checks_command", "scope"],
@@ -161,6 +164,8 @@ test("decision consistency rejects unusable first-use routing and implicit accep
   for (const mutation of [
     { completeDisposition: "continue-direct" },
     { completeSessionRelation: "replacement-requested" },
+    { investigationDisposition: "continue-direct" },
+    { investigationAction: "contract-candidate" },
     { comparisonMinimum: 1 },
     { comparisonShortfall: 1 },
     { discoveryFields: [] },

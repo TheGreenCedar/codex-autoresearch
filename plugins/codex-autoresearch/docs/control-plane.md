@@ -63,10 +63,12 @@ The parent-task relationship matters. A session blocker affects `parent-final-an
 Fit is decided before benchmark discovery, repository scanning, default inference, or setup:
 
 ```text
-continue-direct | needs-user | run-loop
+continue-direct | plan-investigation | needs-user | run-loop
 ```
 
-Direct work uses the evidence capsule and creates no session state. An explicit loop with missing or conflicting inputs returns `needs-user`. A matching session requires compatible repository, checkout, goal, metric semantics, evaluator, checks, and scope. Replacement requires explicit intent.
+Direct work uses the evidence capsule and creates no session state. Delegated exploration returns `plan-investigation`. Its `prepare-outcome` action grants no allowance. An existing outcome takes precedence over new setup, including a proposed benchmark loop. Its `inspect-outcome` action points to `state`, which owns the decision.
+
+Without an outcome, an explicit loop with missing or conflicting inputs returns `needs-user`. A matching session requires compatible repository, checkout, goal, metric semantics, evaluator, checks, and scope. Replacement requires explicit intent.
 
 ## Experiment and evidence contracts
 

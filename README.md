@@ -30,7 +30,7 @@ Stop after 5 packets or 30 minutes. Repeat measurements count toward that limit.
 Propose the complete contract for approval before setup or execution.
 ```
 
-Codex proposes the experiment for review. If you’re unsure what to measure, ask for a benchmark proposal first. Reviews, design questions and one-off edits can stay in ordinary Codex, with no session files.
+Codex proposes the experiment for review. If the approach itself is still open, try “Investigate why imports fail. Keep trying alternatives for up to six actions, then give me the evidence.” That starts with a [bounded investigation plan](plugins/codex-autoresearch/docs/investigations.md). Reviews, design questions and one-off edits stay direct.
 
 ## How it works
 
@@ -45,7 +45,7 @@ Each measurement and its checks use one unit of budget (a packet). The benchmark
 
 A measurement preserves the files. A keep can commit the approved paths. A discard or failure can revert changes there. The read-only finalization preview shows which commits and files qualify, what was excluded and any blockers. A clean experiment branch can go straight to review.
 
-When an investigation may change direction, [bounded investigations](plugins/codex-autoresearch/docs/investigations.md) keep preparation, failures, repairs and delivery under one budget. The [comparison study](plugins/codex-autoresearch/docs/comparative-evaluation.md) remains disabled by default. We have no evidence that it outperforms ordinary Codex.
+The [comparison study](plugins/codex-autoresearch/docs/comparative-evaluation.md) remains disabled by default. We have no evidence that Autoresearch outperforms ordinary Codex.
 
 ## Dashboard
 

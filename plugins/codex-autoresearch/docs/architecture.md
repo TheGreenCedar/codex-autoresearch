@@ -9,7 +9,7 @@ Autoresearch has three visible surfaces, three domain boundaries, and one durabl
 
 The boundaries are:
 
-1. `FitDecision` decides whether Codex continues directly, needs contract input, or enters a measured loop.
+1. `FitDecision` selects direct work, an investigation plan, contract clarification or a measured loop.
 2. `ExperimentContract` is the sole evaluator and checks execution authority.
 3. A coherent session snapshot compiles into one `DecisionPlan` projected by every read surface.
 
@@ -21,6 +21,8 @@ The bridge deliberately keeps file persistence. It does not wrap the old policy 
 flowchart LR
   U["User prompt"] --> Fit{"Fit decision"}
   Fit -- "continue-direct" --> Direct["Direct evidence capsule; no session state"]
+  Fit -- "plan-investigation" --> Outcome["Inspect existing outcome or prepare one for acceptance"]
+  Outcome -- "Accepted outcome" --> CLI
   Fit -- "needs-user" --> Ask["Ask for exact missing or conflicting inputs"]
   Fit -- "run-loop" --> Contract["Accepted experiment contract"]
   Contract --> CLI["CLI mutation protocol"]

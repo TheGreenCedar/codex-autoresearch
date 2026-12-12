@@ -6,7 +6,7 @@ export interface HelpOptions {
 }
 
 const HAPPY_PATH =
-  "prompt-plan -> direct | setup -> new-segment -> state -> next -> log -> state -> finalize-preview";
+  "prompt-plan -> direct | outcome | setup -> new-segment -> state -> next -> log -> state -> finalize-preview";
 
 const FULL_GUIDANCE_LINES = [
   "",
