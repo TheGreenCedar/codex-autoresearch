@@ -1,26 +1,6 @@
 # From baseline to a reviewable change
 
-This example improves `src/parser.mjs` while keeping `bench/parser.mjs` and the independent assertions in `tests/parser.test.mjs` protected. Follow [Start](start.md#start-from-the-cli) to create the scaffold, identify check authority, review the derived contract, and accept it with `new-segment --yes`. Continue from the plugin package with the same `project` variable. Do not repeat setup over an existing session.
-
-The numbers below are illustrative. They are not measurements of this repository.
-
-## Establish the reference
-
-Start's two unchanged baseline packets produce, for example, `seconds=14.20` and `seconds=14.24`, with the accepted checks passing both times. Both are logged as `measure`. They consume two packets and establish the reference sample cohort used to judge candidate variation.
-
-If you have not run those packets yet:
-
-```bash
-node scripts/autoresearch.mjs state --cwd "$project" --report
-node scripts/autoresearch.mjs next --cwd "$project"
-node scripts/autoresearch.mjs log --cwd "$project" --from-last --status measure --description "Parser baseline 1"
-node scripts/autoresearch.mjs state --cwd "$project" --report
-node scripts/autoresearch.mjs next --cwd "$project"
-node scripts/autoresearch.mjs log --cwd "$project" --from-last --status measure --description "Parser baseline 2"
-node scripts/autoresearch.mjs state --cwd "$project" --report
-```
-
-Inspect each packet and its checks, and follow the returned action before the next command. A failed or blocked result is a reason to stop this sequence and resolve the reported condition.
+Follow [Start](start.md#start-from-the-cli) through both baseline measurements. Keep the same `project` variable and experiment branch. Suppose the two runs took 14.20 and 14.24 seconds and passed all checks. The numbers here are illustrative.
 
 ## Try one idea twice
 
@@ -52,7 +32,7 @@ node scripts/autoresearch.mjs log --cwd "$project" --from-last --status keep --d
 node scripts/autoresearch.mjs state --cwd "$project" --report
 ```
 
-The scoped keep can commit `src/parser.mjs`. Four packets have been consumed: two baselines and two candidate evaluations. The first candidate's `measure` did not authorize a keep; its evidence supplies a repeat for the unchanged candidate. There is no reason to spend the fifth packet merely because budget remains.
+The scoped keep can commit `src/parser.mjs`. That uses four of five packets. Stop here if another measurement would not change the decision.
 
 ## Hand off the change
 
@@ -63,6 +43,6 @@ git -C "$project" status --short --branch
 node scripts/autoresearch.mjs finalize-preview --cwd "$project" --json-full
 ```
 
-The preview is read-only. Its `evidenceReceipt` identifies current accepted commits, files, measurements, contract/check identities where proven, and limitations. Check the preview's blockers and exclusions before handoff. Use the existing branch when it already contains only the intended review unit; mixed experiment history may need the branch separation described in [Finish](finish.md).
+The preview is read-only. Its `evidenceReceipt` identifies current accepted commits, files, measurements, contract/check identities where proven, and limitations. Check the preview's blockers and exclusions before handoff. Use the existing branch when it already contains only the intended review unit. Mixed experiment history may need the branch separation described in [Finish](finish.md).
 
 For the illustrative values above, the supported claim is that the specified parser workload ran in 10.80–10.84 seconds versus 14.20–14.24 seconds, while the accepted parser assertions passed. That does not establish performance on other workloads or product readiness.

@@ -165,6 +165,9 @@ test("partial-results refuses to record or clear a packet after trust configurat
     await mkdir(path.join(dir, "other"));
     const configured = await runCli(["config", "--cwd", dir, "--commit-paths", "other"]);
     assert.equal(configured.code, 0, configured.stderr);
+    const config = JSON.parse(await readFile(path.join(dir, "autoresearch.config.json"), "utf8"));
+    assert.deepEqual(config.filesInScope, ["src"]);
+    assert.deepEqual(config.commitPaths, ["other"]);
     const ledgerBefore = await readFile(path.join(dir, "autoresearch.jsonl"), "utf8");
 
     const record = await runCli(["partial-results", "--cwd", dir, "--record", candidateId]);
@@ -172,7 +175,12 @@ test("partial-results refuses to record or clear a packet after trust configurat
     assert.equal(record.code, 1);
     const refusal = JSON.parse(record.stderr);
     assert.equal(refusal.code, "mutation-precondition-blocked");
-    assert.equal(refusal.preconditionDecision.primaryBlockerCode, "legacy-contract-conflict");
+    assert.equal(refusal.preconditionDecision.primaryBlockerCode, "stale-packet");
+    assert.equal(refusal.preconditionDecision.action.kind, "replace-packet");
+    assert.equal(
+      refusal.preconditionDecision.contractDigest,
+      JSON.parse(packet.stdout).resultingDecision.contractDigest,
+    );
     assert.equal(refusal.preconditionDecision.capabilities["run-packet"], "recovery-only");
     assert.equal(refusal.mutation, undefined);
     assert.equal(await readFile(path.join(dir, "autoresearch.jsonl"), "utf8"), ledgerBefore);

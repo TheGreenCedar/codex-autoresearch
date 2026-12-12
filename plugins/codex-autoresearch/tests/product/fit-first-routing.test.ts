@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
+import { classifyFit } from "../../lib/fit-gate.js";
 import { runCli, withTempDir } from "./helpers.js";
 
 const completeLegacySession = {
@@ -167,6 +168,80 @@ test("prompt-plan prepares fresh complete loops without requiring replacement wo
     }
     assert.deepEqual(await directorySnapshot(dir), before);
   });
+});
+
+test("fit separates instructions, one-line fields and explicit iteration limits", () => {
+  const fields = [
+    'Benchmark: node bench.js --label "run 9 measured iterations"',
+    "Metric: seconds, lower is better",
+    "Checks: npm test",
+    "Scope: src/",
+  ].join("\n");
+  const loop = "Run a measured loop.";
+  const cases = [
+    ["Fix the parser.", fields, "continue-direct"],
+    [loop, fields, ["max_iterations"]],
+    [`${loop} Stop after 30 minutes or 5 packets.`, fields, 5],
+    [`${loop} Process 20 files for 3 iterations.`, fields, 3],
+    [`${loop} Stop after 3 packets or 5 iterations.`, fields, ["max_iterations"]],
+    [`${loop} Stop after 1.5 iterations.`, fields, ["max_iterations"]],
+    [`${loop} Stop after 3 packets.`, `${fields}\nChecks: different`, ["checks_command"]],
+    [`${loop} Stop after 3 packets.`, fields.replace("npm test", ""), ["checks_command"]],
+    [
+      `${loop} Stop after 3 packets.`,
+      fields.replace(/Benchmark:.*/, "Benchmark:"),
+      ["benchmark_command"],
+    ],
+  ] as const;
+  for (const [instruction, data, expected] of cases) {
+    const prompt = `${instruction}\n${data}`;
+    const fit = classifyFit({ prompt, session: null });
+    if (fit.disposition === "run-loop") assert.equal(fit.contract.maxIterations, expected, prompt);
+    else if (fit.disposition === "needs-user") assert.deepEqual(fit.missing, expected, prompt);
+    else assert.equal(fit.disposition, expected, prompt);
+  }
+});
+
+test("fit respects the requested action, direction and packet limit across prompt layouts", () => {
+  for (const direction of ["lower", "higher"]) {
+    const request = "Run a measured loop to improve parser performance.";
+    const fields = [
+      "Benchmark: node bench.mjs",
+      `Metric: seconds (s), ${direction} is better`,
+      "Checks: node test.mjs",
+      "Scope: src/parser.mjs",
+    ];
+    for (const limit of [1, 3, 4, 5, 12, 40, 99]) {
+      for (const stop of [
+        `Stop after 30 minutes or ${limit} packets.`,
+        `Stop after ${limit} packets or 30 minutes.`,
+      ]) {
+        const check = (lines: string[], expected = "needs-user") => {
+          for (const separator of ["\n", "\r\n"]) {
+            const prompt = lines.join(separator);
+            const fit = classifyFit({ prompt, session: null });
+            assert.equal(fit.disposition, expected, prompt);
+            if (fit.disposition === "run-loop") {
+              assert.equal(fit.contract.maxIterations, limit, prompt);
+              assert.equal(fit.contract.direction, direction, prompt);
+            }
+          }
+        };
+        const complete = [request, ...fields, stop];
+        check(complete, "run-loop");
+        check([request, ...fields.toReversed(), stop], "run-loop");
+        check([request, ...fields]);
+        check([...complete, `Stop after ${limit + 1} packets.`]);
+        check([`Read-only. ${request}`, ...fields, stop], "continue-direct");
+        check(["Do not run a measured loop.", ...fields, stop], "continue-direct");
+        check([...complete, "Checks: node other.mjs"]);
+        check([request, `${fields[0]} 'do not run a loop'`, ...fields.slice(1), stop], "run-loop");
+        for (const field of fields) {
+          check(complete.map((line) => (line === field ? line.replace(/:.*/, ": ") : line)));
+        }
+      }
+    }
+  }
 });
 
 test("fit intent ignores read-only paths and negation literals in contract data", async () => {

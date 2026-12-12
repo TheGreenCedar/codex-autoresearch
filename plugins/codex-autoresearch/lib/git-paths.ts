@@ -52,7 +52,7 @@ export function parsePorcelainV1Z(output: GitPathOutput): GitPorcelainEntry[] {
 export function parseNameStatusZ(output: GitPathOutput): GitPorcelainEntry[] {
   const fields = parseNulPathList(output);
   const entries: GitPorcelainEntry[] = [];
-  for (let index = 0; index < fields.length; ) {
+  for (let index = 0; index < fields.length;) {
     const status = fields[index++];
     if (!/^[ACDMRTUXB][0-9]*$/.test(status)) {
       throw new Error("Malformed Git --name-status -z record.");

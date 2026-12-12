@@ -79,6 +79,38 @@ export function isAcceptedCurrentRun(run: LooseObject | null | undefined): boole
   return isKeepRun(run) && isAcceptedCurrentEvidence(run);
 }
 
+// A discarded candidate's measured score still contributes to observed spread.
+export function isCurrentMeasurement(run: LooseObject): boolean {
+  return (
+    run.quarantined !== true &&
+    run.evidenceStatus !== "superseded" &&
+    (run.evidenceStatus !== "rejected" || run.status === "discard")
+  );
+}
+
+export function verifiedMeasurementFingerprint(
+  run: LooseObject,
+  contractDigest: string,
+): string | null {
+  const evidence = run.contractEvaluationEvidence;
+  if (
+    !isCurrentMeasurement(run) ||
+    run.failure != null ||
+    (run.status != null && !["measure", "keep", "discard"].includes(run.status)) ||
+    !contractDigest ||
+    (run.experimentContractDigest != null && run.experimentContractDigest !== contractDigest) ||
+    evidence?.contractDigest !== contractDigest ||
+    evidence.acceptedEvaluation !== true ||
+    evidence.checksPassed !== true ||
+    !Number.isFinite(evidence.metric) ||
+    evidence.metric !== run.metric ||
+    typeof evidence.candidateFingerprint !== "string" ||
+    !evidence.candidateFingerprint.trim()
+  )
+    return null;
+  return evidence.candidateFingerprint;
+}
+
 export function artifactEvidenceList(
   artifacts: LooseObject = {},
   workDir = "",

@@ -62,10 +62,12 @@ test("next command suggests measure for a first baseline decision packet", async
     assert.equal(payload.decision.rawSuggestedStatus, "measure");
     assert.equal(payload.decision.suggestedStatus, "measure");
     assert.equal(payload.decision.safeSuggestedStatus, "measure");
-    assert.match(payload.decision.statusGuidance, /without a prior improvement comparison/);
+    assert.equal(payload.run.runPurpose, "baseline");
+    assert.equal(payload.run.contractKeepEligibility.eligible, false);
     assert.ok(Array.isArray(payload.decision.lanePortfolio));
     assert.equal(payload.decision.diversityGuidance, null);
-    assert.match(payload.nextAction, /Log this run as measure/);
+    assert.equal(payload.nextAction, payload.decision.statusGuidance);
+    assert.match(payload.resultingDecision.action.command, /--status measure/);
   });
 });
 
@@ -608,12 +610,11 @@ test("setup state and doctor expose gate quality and preflight readiness", async
     ]);
     assert.equal(setupPlanResult.code, 0, setupPlanResult.stderr);
     const setupPlanPayload = JSON.parse(setupPlanResult.stdout);
-    assert.equal(setupPlanPayload.gateQuality.posture, "advisory-missing");
-    assert.match(setupPlanPayload.preflight.status, /^(ready|blocked)$/);
-    if (setupPlanPayload.preflight.status === "blocked") {
-      assert.match(setupPlanPayload.preflight.blockers.join("\n"), /runtime|fingerprint/i);
-    }
-    assert.match(setupPlanPayload.preflight.nextCommand, /benchmark-lint|doctor/i);
+    assert.equal(setupPlanPayload.gateQuality.posture, "missing");
+    assert.equal(setupPlanPayload.preflight.status, "blocked");
+    assert.ok(setupPlanPayload.missing.includes("checks_command"));
+    assert.ok(setupPlanPayload.missing.includes("packet_budget"));
+    assert.match(setupPlanPayload.preflight.nextCommand, /setup-plan/);
 
     await setupFixture(dir, { name: "gate preflight" });
 

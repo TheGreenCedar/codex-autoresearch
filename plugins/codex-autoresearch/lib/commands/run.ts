@@ -11,10 +11,10 @@ import { resolveAuthorizedWorkDir } from "../cli/workdir-context.js";
 import {
   acceptedExperimentContractForMutation,
   contractNoiseSamples,
-  contractReferenceSamples,
+  contractReference,
   contractCandidateFingerprintForWorkDir,
   contractStopStatus,
-  evaluateContractKeepEligibility,
+  evaluateContractMeasurement,
   executionCommandText,
   materializeExecutionEnvironment,
   type CandidateOrigin,
@@ -23,7 +23,6 @@ import {
 import {
   currentState,
   finiteMetric,
-  isBaselineEligibleMetricRun,
   isBetter,
   iterationLimitInfo,
   readJsonl,
@@ -224,9 +223,6 @@ async function runExperimentWithProgressWriter(
   const improvesPrimary =
     primaryMetric != null &&
     (state.best == null || isBetter(primaryMetric, state.best, state.config.bestDirection));
-  const isBaseline = state.current.filter(isBaselineEligibleMetricRun).length === 0;
-  const runPurpose = isBaseline ? "baseline" : "candidate";
-  const candidateOrigin: CandidateOrigin = isBaseline ? { kind: "none" } : { kind: "working-tree" };
   const checkRuns: Array<{
     check: (typeof experimentContract.checks)[number];
     result: ShellRunResult;
@@ -285,22 +281,32 @@ async function runExperimentWithProgressWriter(
           candidateFingerprint: contractCandidateFingerprint,
           metric: primaryMetric,
         });
-  const contractKeepEligibility = evaluateContractKeepEligibility(experimentContract, {
-    purpose: runPurpose,
-    evaluationAuthority: "accepted-contract",
-    candidateOrigin,
-    acceptedEvaluation: benchmarkPassed && primaryPresent,
-    checkOutcomes: contractCheckOutcomes,
-    completedRepeats: noiseSamples.length,
-    noiseSamples,
-    referenceSamples: contractReferenceSamples(
-      experimentContract,
-      state.current,
-      finiteMetric(state.best ?? state.baseline),
-    ),
-    metric: primaryMetric,
-    referenceMetric: finiteMetric(state.best ?? state.baseline),
-  });
+  const { referenceMetric, referenceSamples, remaining, fingerprint } = contractReference(
+    experimentContract,
+    state,
+  );
+  const collectingBaseline =
+    referenceMetric == null || (remaining > 0 && fingerprint === contractCandidateFingerprint);
+  const runPurpose = collectingBaseline ? "baseline" : "candidate";
+  const candidateOrigin: CandidateOrigin = collectingBaseline
+    ? { kind: "none" }
+    : { kind: "working-tree" };
+  const { contractKeepEligibility, needsCandidateRepeats } = evaluateContractMeasurement(
+    experimentContract,
+    {
+      purpose: runPurpose,
+      evaluationAuthority: "accepted-contract",
+      candidateOrigin,
+      acceptedEvaluation: benchmarkPassed && primaryPresent,
+      checkOutcomes: contractCheckOutcomes,
+      completedRepeats: noiseSamples.length,
+      noiseSamples,
+      referenceSamples,
+      metric: primaryMetric,
+      referenceMetric,
+    },
+  );
+  const { completedRepeats, requiredRepeats } = contractKeepEligibility;
   const allowedStatuses = passed
     ? contractKeepEligibility.eligible
       ? ["keep", "discard", "measure"]
@@ -309,21 +315,15 @@ async function runExperimentWithProgressWriter(
   const suggestedStatus = passed
     ? contractKeepEligibility.eligible
       ? "keep"
-      : isBaseline
+      : collectingBaseline || remaining > 0 || needsCandidateRepeats
         ? "measure"
         : "discard"
     : failedStatus;
-  const checksWereVerified = checksPassed === true;
-  const safeSuggestedStatus = passed
-    ? suggestedStatus === "keep" && !isBaseline && !checksWereVerified
-      ? "discard"
-      : suggestedStatus
-    : failedStatus;
   const statusGuidance = passed
-    ? safeSuggestedStatus === "keep"
-      ? "Safe to consider keep because this is a checked improvement; still review ASI before logging."
-      : safeSuggestedStatus === "measure"
-        ? "Log this as measure because it is a baseline or diagnostic packet without a prior improvement comparison; use keep only when real improvement evidence exists."
+    ? suggestedStatus === "keep"
+      ? "Review the checked improvement and the diff before logging keep."
+      : suggestedStatus === "measure"
+        ? `Log this run as measure to preserve the ${runPurpose} (${completedRepeats}/${requiredRepeats} measurements). Check state before continuing.`
         : `Keep is unavailable under the accepted contract: ${contractKeepEligibility.reasons.join(" ")} Log discard, or measure when retaining non-promotional evidence.`
     : `Only ${failedStatus} is allowed because the benchmark or checks failed.`;
   const progress = buildRunProgress({ benchmark, checks, checksCommand, passed });
@@ -465,7 +465,7 @@ async function runExperimentWithProgressWriter(
       ),
       status: passed ? null : failedStatus,
       suggestedStatus,
-      safeSuggestedStatus,
+      safeSuggestedStatus: suggestedStatus,
       statusGuidance,
       needsDecision: passed,
       allowedStatuses,

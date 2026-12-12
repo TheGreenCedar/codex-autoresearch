@@ -1,4 +1,8 @@
-import { buildOutcomeEvidenceRegistry } from "./evidence-registry.js";
+import {
+  buildOutcomeEvidenceRegistry,
+  isAcceptedCurrentRun,
+  verifiedMeasurementFingerprint,
+} from "./evidence-registry.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { renderShellCommand } from "./command-rendering.js";
@@ -10,7 +14,6 @@ import {
   type ResultSemantics,
   type EvaluatorObservation,
 } from "./result-semantics.js";
-import { isAcceptedCurrentRun } from "./evidence-registry.js";
 
 import type { CoherentSessionSnapshot } from "./coherent-session-snapshot.js";
 import { parseEvidenceAxes } from "./evidence-axes.js";
@@ -664,9 +667,7 @@ export function compileDecisionPlan(
       }
     : loopKind === "complete"
       ? { kind: "complete", mayAnswer: true, mayClaimCompletion: true }
-      : loopKind === "continue" && !primaryBlocker
-        ? { kind: "hand-back", mayAnswer: true, mayClaimCompletion: false }
-        : { kind: "hand-back", mayAnswer: true, mayClaimCompletion: false };
+      : { kind: "hand-back", mayAnswer: true, mayClaimCompletion: false };
   const planWithoutId = {
     kind: "decision-plan" as const,
     compilerSchemaVersion: DECISION_COMPILER_SCHEMA_VERSION,
@@ -957,11 +958,8 @@ function diagnosticSemanticIdentity(diagnostic: DecisionDiagnostic): string {
   });
 }
 
-function commandSemanticIdentity(diagnostic: DecisionDiagnostic | null | undefined): string {
-  if (!diagnostic) return "";
-  if (nonEmptyString(diagnostic.actionSemanticId)) return diagnostic.actionSemanticId.trim();
-  if (!nonEmptyString(diagnostic.command)) return "";
-  const tokens = tokenizeCommand(diagnostic.command);
+export function decisionCommandParts(line: string) {
+  const tokens = tokenizeCommand(line);
   const launcherIndex = tokens.findIndex((token) =>
     /(?:^|[\\/])(?:autoresearch|finalize-autoresearch)\.mjs$/i.test(token),
   );
@@ -969,9 +967,16 @@ function commandSemanticIdentity(diagnostic: DecisionDiagnostic | null | undefin
   const command = String(tokens[commandIndex] || "")
     .replaceAll("_", "-")
     .toLowerCase();
+  return { command, args: tokens.slice(commandIndex + 1) };
+}
+
+function commandSemanticIdentity(diagnostic: DecisionDiagnostic | null | undefined): string {
+  if (!diagnostic) return "";
+  if (nonEmptyString(diagnostic.actionSemanticId)) return diagnostic.actionSemanticId.trim();
+  if (!nonEmptyString(diagnostic.command)) return "";
+  const { command, args } = decisionCommandParts(diagnostic.command);
   const parameters: Array<{ flag: string; value: string | null }> = [];
   const positional: string[] = [];
-  const args = tokens.slice(commandIndex + 1);
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (!token.startsWith("--")) {
@@ -1109,28 +1114,8 @@ function learningCandidateRuns(snapshot: CoherentSessionSnapshot): UnknownRecord
         : 1;
   if (typeof repeats !== "number" || !Number.isInteger(repeats) || repeats <= 1) return eligible;
 
-  const fingerprint = (record: UnknownRecord): string | null => {
-    const evidence = isUnknownRecord(record.contractEvaluationEvidence)
-      ? record.contractEvaluationEvidence
-      : null;
-    if (
-      !["measure", "keep", "discard"].includes(String(record.status)) ||
-      record.failure != null ||
-      record.quarantined === true ||
-      (record.evidenceStatus === "rejected" && record.status !== "discard") ||
-      record.evidenceStatus === "superseded" ||
-      !evidence ||
-      evidence.contractDigest !== snapshot.semanticFacts.contractDigest ||
-      evidence.acceptedEvaluation !== true ||
-      evidence.checksPassed !== true ||
-      typeof evidence.metric !== "number" ||
-      !Number.isFinite(evidence.metric) ||
-      evidence.metric !== record.metric ||
-      !nonEmptyString(evidence.candidateFingerprint)
-    )
-      return null;
-    return evidence.candidateFingerprint;
-  };
+  const fingerprint = (record: UnknownRecord) =>
+    verifiedMeasurementFingerprint(record, snapshot.semanticFacts.contractDigest);
   const baseline = snapshot.records.find((record) => {
     const axes = parseEvidenceAxes(record);
     return (
@@ -1326,6 +1311,8 @@ function classifyOutcome(snapshot: CoherentSessionSnapshot): DecisionPlan["outco
   // observation is required to establish a valid counterexample.
   if (failure || latest.status === "crash" || latest.status === "checks_failed")
     return resultOutcome(classifyResult({ kind: "invalid", execution: "failed" }, acceptance));
+  if (!verifiedMeasurementFingerprint(latest, snapshot.semanticFacts.contractDigest))
+    return unknown();
   const metric = finiteNumber(latest.metric);
   if (metric === null)
     return resultOutcome(classifyResult({ kind: "invalid", execution: "completed" }, acceptance));
@@ -1393,7 +1380,9 @@ function latestAcceptedCandidateRun(snapshot: CoherentSessionSnapshot): UnknownR
         !axes.valid ||
         axes.runPurpose !== "candidate" ||
         axes.evaluationAuthority !== "accepted-contract" ||
-        axes.candidateOrigin.kind === "none"
+        axes.candidateOrigin.kind === "none" ||
+        record.quarantined === true ||
+        record.evidenceStatus === "superseded"
       ) {
         return false;
       }
@@ -1416,18 +1405,12 @@ function isEligibleOutcomeReference(
   if (
     !axes.valid ||
     axes.evaluationAuthority !== "accepted-contract" ||
-    (axes.runPurpose !== "baseline" && axes.runPurpose !== "candidate")
+    (axes.runPurpose !== "baseline" && axes.runPurpose !== "candidate") ||
+    !verifiedMeasurementFingerprint(record, snapshot.semanticFacts.contractDigest)
   ) {
     return false;
   }
-  const evaluation = isUnknownRecord(record.contractEvaluationEvidence)
-    ? record.contractEvaluationEvidence
-    : null;
-  return (
-    (record.experimentContractDigest || evaluation?.contractDigest) ===
-      snapshot.semanticFacts.contractDigest &&
-    record.preconditionEpoch === snapshot.semanticFacts.preconditionEpoch
-  );
+  return record.preconditionEpoch === snapshot.semanticFacts.preconditionEpoch;
 }
 
 function acceptedContract(
@@ -1446,9 +1429,14 @@ function acceptedContract(
 }
 
 function isAcceptedReferenceRun(record: UnknownRecord): boolean {
-  if (record.status !== "keep" && record.status !== "measure") return false;
-  if (record.evidenceStatus === "rejected" || record.evidenceStatus === "superseded") return false;
-  return !isUnknownRecord(record.failure);
+  if (isUnknownRecord(record.failure) || record.quarantined === true) return false;
+  if (record.runPurpose === "candidate") return isAcceptedCurrentRun(record);
+  return (
+    record.runPurpose === "baseline" &&
+    record.status === "measure" &&
+    record.evidenceStatus !== "rejected" &&
+    record.evidenceStatus !== "superseded"
+  );
 }
 
 function finiteNumber(value: unknown): number | null {

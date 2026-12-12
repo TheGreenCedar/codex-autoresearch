@@ -304,11 +304,8 @@ test("dashboard exposes keyboard skip path through primary surfaces", async () =
   const trendPanel = dom.window.document.getElementById("trend-panel");
   const scoreStrip = dom.window.document.querySelector(".score-strip");
   assert.ok(decisionRail);
-  assert.equal(
-    dom.window.document.getElementById("next-action-title")?.textContent,
-    "Do this first",
-  );
-  assert.ok(dom.window.document.getElementById("decision-next-command"));
+  assert.ok(decisionRail.querySelector("h2#next-action-title")?.textContent?.trim());
+  assert.ok(decisionRail.querySelector("details #decision-next-command"));
   assert.ok(trendPanel);
   assert.ok(scoreStrip);
   assert.equal(

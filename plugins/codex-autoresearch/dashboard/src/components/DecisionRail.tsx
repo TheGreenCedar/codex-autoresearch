@@ -1,6 +1,6 @@
 import { OutcomeSummary } from "./OutcomeSummary";
 import { STATUS_LABELS, TONES } from "../constants";
-import { recordFrom } from "../model";
+import { formatMetricValue, recordFrom } from "../model";
 import { useCopyText } from "../hooks/useCopyText";
 import type { DashboardMode, DashboardReadout, DashboardViewModel, NextBestAction } from "../types";
 
@@ -46,26 +46,38 @@ export function DecisionRail({
       tabIndex={-1}
     >
       <div className="decision-copy">
-        <p className="eyebrow">Safe next step</p>
-        <h2 id="next-action-title">Do this first</h2>
         <div id="decision-envelope-summary">
-          <p className="decision-title" id="decision-title">
-            {operatorDecision.title}
-          </p>
-          <dl className="operator-decision-summary">
-            <div data-decision-field="status">
-              <dt>Status</dt>
-              <dd id="decision-status">{operatorDecision.status}</dd>
+          <div>
+            <p className="eyebrow" id="decision-status">
+              {operatorDecision.status}
+            </p>
+            <h2 id="next-action-title">{operatorDecision.title}</h2>
+            <p id="next-action-detail">{operatorDecision.action}</p>
+          </div>
+          {!hasOutcome && readout.best != null && readout.baseline != null ? (
+            <div className="decision-comparison">
+              <span className="eyebrow">Baseline → Best kept</span>
+              <strong>
+                {formatMetricValue(readout.baseline, readout.metricDefinition)} →{" "}
+                {formatMetricValue(readout.best, readout.metricDefinition)}
+              </strong>
             </div>
-            <div data-decision-field="blocker">
+          ) : null}
+        </div>
+        {typeof outcome.id === "string" ? (
+          <OutcomeSummary
+            projection={outcome}
+            audit={auditView ? (viewModel.investigationAudit ?? {}) : null}
+          />
+        ) : null}
+        <details className="decision-details" open={auditView}>
+          <summary>Decision details</summary>
+          <dl className="operator-decision-summary">
+            <div>
               <dt>Blocker</dt>
               <dd id="decision-blocker">{operatorDecision.blocker}</dd>
             </div>
-            <div data-decision-field="action">
-              <dt>Next action</dt>
-              <dd id="next-action-detail">{operatorDecision.action}</dd>
-            </div>
-            <div data-decision-field="command">
+            <div>
               <dt>Command</dt>
               <dd id="decision-next-command">
                 {operatorDecision.command ? (
@@ -78,20 +90,6 @@ export function DecisionRail({
               </dd>
             </div>
           </dl>
-        </div>
-        {typeof outcome.id === "string" ? (
-          <OutcomeSummary
-            projection={outcome}
-            audit={auditView ? (viewModel.investigationAudit ?? {}) : null}
-          />
-        ) : null}
-        <details className="decision-details" open={auditView}>
-          <summary>{auditView ? "Canonical decision details" : "Why this action"}</summary>
-          <div className="decision-envelope-card">
-            <span>Canonical decision</span>
-            <strong>{String(summary.title || action.title || "Next action")}</strong>
-            <em>{hasOutcome ? String(summary.kind) : canonicalDecisionMeta(summary)}</em>
-          </div>
           <dl
             className="operator-decision-summary decision-plan-audit"
             aria-label="Decision identity"
@@ -186,19 +184,11 @@ export function DecisionRail({
               )
             }
           />
+          <p className="decision-meta">
+            Readout only. CLI does the work.{" "}
+            {mode.liveRefresh ? "Updates automatically." : "Static snapshot."}
+          </p>
         </details>
-        <div className="decision-meta">
-          <span>{action.utilityCopy || readout.confidenceText}</span>
-          <span
-            aria-label={
-              mode.liveRefresh
-                ? "Readout only. CLI does the work. Live refresh can update this readout."
-                : "Readout only. CLI does the work. Static snapshots do not mutate session state."
-            }
-          >
-            Readout only. CLI does the work.
-          </span>
-        </div>
       </div>
     </section>
   );
@@ -237,7 +227,7 @@ function operatorStatus(decisionPlan: Record<string, unknown>) {
   const loop = recordFrom(decisionPlan.loopDisposition);
   const parent = recordFrom(decisionPlan.parentDisposition);
   if (loop.kind === "blocked" || parent.kind === "block-final-answer") return "Blocked";
-  if (loop.kind === "complete") return "Ready for review";
+  if (loop.kind === "complete" || decisionPlan.phase === "finalization") return "Ready for review";
   if (loop.kind === "pause") return "Direct work only";
   if (loop.kind === "continue") return "Ready to continue";
   return "Needs review";
@@ -280,18 +270,6 @@ function decisionPlanAuditFields(decisionPlan: Record<string, unknown>) {
       code: true,
     },
   ].map((field) => ({ ...field, value: field.value || "Unavailable" }));
-}
-
-function canonicalDecisionMeta(summary: Record<string, unknown>) {
-  return [
-    summary.kind ? `kind: ${summary.kind}` : "",
-    summary.fresh === false ? "stale packet" : summary.fresh === true ? "fresh packet" : "",
-    typeof summary.measurementRuns === "number"
-      ? `${summary.measurementRuns} measurement${summary.measurementRuns === 1 ? "" : "s"}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" / ");
 }
 
 function cleanText(value: unknown) {

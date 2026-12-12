@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { assertSafeWriteTarget } from "./checked-write.js";
 
@@ -106,7 +107,12 @@ export function assertSessionMutationLockHeld(command?: string): SessionMutation
   return context;
 }
 
-async function acquire(lockPath: string, root: string, record: LockRecord): Promise<string> {
+async function acquire(
+  lockPath: string,
+  root: string,
+  record: LockRecord,
+  attempt = 0,
+): Promise<string> {
   const safeLockPath = await assertSafeWriteTarget(root, lockPath);
   await fsp.mkdir(path.dirname(safeLockPath), { recursive: true });
   if ((await assertSafeWriteTarget(root, lockPath)) !== safeLockPath) {
@@ -120,6 +126,16 @@ async function acquire(lockPath: string, root: string, record: LockRecord): Prom
   }
   const owner = await readLock(safeLockPath);
   if (!owner || !isDead(owner.pid)) {
+    // A worker can publish its receipt just before it releases this lock. Wait only
+    // at acquisition so neither the command nor its side effects can be replayed.
+    if (
+      owner?.command === "outcome-adopt" &&
+      (record.command === "next" || record.command === "log") &&
+      attempt < 10
+    ) {
+      await delay(50);
+      return await acquire(lockPath, root, record, attempt + 1);
+    }
     throw new Error(
       `Autoresearch mutation is already running${owner ? ` (pid ${owner.pid}, command ${owner.command}, since ${owner.timestamp})` : " (lock owner metadata is invalid)"}.`,
     );

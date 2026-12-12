@@ -1693,6 +1693,8 @@ function noiseKeep(contract: ExperimentContract, samples: number[], referenceMet
 test("noise qualification includes adverse samples and accepts genuinely stable continuous repeats", () => {
   const bounded = noiseFixture({ kind: "bounded", tolerance: 1, repeats: 2 });
   const runs = [90, 150, 170, 200].map((metric) => ({
+    metric,
+    status: "measure",
     contractEvaluationEvidence: {
       contractDigest: "contract",
       candidateFingerprint: "candidate",
@@ -1756,6 +1758,7 @@ test("noisy keep requires a qualified full reference cohort", () => {
 test("reference cohort follows the accepted keep fingerprint and retains adverse measurements", () => {
   const contract = noiseFixture({ kind: "unknown", qualificationRepeats: 2 });
   const row = (metric: number, candidateFingerprint: string, status = "measure") => ({
+    metric,
     status,
     contractEvaluationEvidence: {
       contractDigest: "contract",
@@ -1778,6 +1781,21 @@ test("reference cohort follows the accepted keep fingerprint and retains adverse
     [100, 100.1],
   );
   assert.deepEqual(contractReferenceSamples(contract, [], 100), []);
+  const invalid = [
+    { quarantined: true },
+    { evidenceStatus: "superseded" },
+    { evidenceStatus: "rejected" },
+    { metric: 999 },
+  ];
+  for (const override of invalid) {
+    const samples = [
+      { ...row(100, "wrong-reference"), ...override },
+      row(100, "baseline"),
+      { ...row(200, "baseline"), ...override },
+      { ...row(110, "baseline", "discard"), evidenceStatus: "rejected" },
+    ];
+    assert.deepEqual(contractReferenceSamples(contract, samples, 100), [100, 110]);
+  }
 });
 
 for (const scenario of ["notes refresh", "artifact overlap"]) {

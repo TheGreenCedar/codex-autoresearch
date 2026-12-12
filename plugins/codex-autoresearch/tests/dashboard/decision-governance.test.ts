@@ -196,6 +196,10 @@ test("dashboard view model strips packet and log commands from decision states",
     assert.equal(viewModel.decisionPlanProjection.loopDisposition.kind, "blocked");
     assert.equal(viewModel.decisionPlanProjection.parentDisposition.kind, "hand-back");
     assert.equal(viewModel.guidedSetup.commands, undefined);
+    assert.equal(
+      viewModel.missionControl.logDecision.available,
+      item.expectedKind === "log-decision",
+    );
     assert.equal(viewModel.missionControl.logDecision.commandsByStatus, undefined);
     assert.equal(viewModel.missionControl.logDecision.liveAction, undefined);
     assertNoMutatingDashboardCommands({

@@ -23,6 +23,8 @@ The terminal and dashboard must agree on decision ID, phase, action kind, blocke
 
 `resolvedDecision`, `loopContract`, `nextAction`, continuation fields, and dashboard action structures remain compatibility outputs. They are one-way projections from `DecisionPlan`, never inputs to the compiler. Watchdog, portfolio advice, doctor, and older policy helpers may produce diagnostics or candidate inputs; they do not choose the canonical action.
 
+The guide takes its action and command from the same decision as state. Setup estimates the minimum budget for a fresh default comparison. The accepted contract sets the repeat count and budget. Repeated comparisons use a checked baseline or accepted keep. A fixed, manually recorded baseline can serve as the reference only for a deterministic contract. A candidate measurement contributes to its own repeat count.
+
 Default projections stay bounded so long sessions remain readable. Use explicit `--json-full` only when a maintainer needs complete machine diagnostics.
 
 ## Coherent reads
@@ -37,7 +39,7 @@ Read-only commands:
 4. Accept only when A equals B.
 5. Retry up to three times, then return `coherent-snapshot-unavailable`.
 
-A timestamp-only change may create a new generation while retaining the same semantic decision. Diagnostic ordering and duplicate prose do not change `decisionId`; a blocker code or contract change does.
+A timestamp-only change may create a new generation while retaining the same semantic decision. A new blocker code or contract changes `decisionId`. Diagnostic order, repeated prose and the seconds elapsed since a budget expired leave it stable.
 
 Mutating commands acquire the mutation lock before the first snapshot and hold it through mutation and the resulting snapshot. They return a precondition decision, a mutation receipt, and the resulting decision. `doctor --check-benchmark` follows the mutation protocol because it starts a process; pure doctor reads do not.
 
@@ -71,6 +73,8 @@ Direct work uses the evidence capsule and creates no session state. An explicit 
 The accepted `ExperimentContract` is the sole evaluator and checks authority. Its typed metric semantics, canonical commands, environment, working directory, parser, protected inputs, timeouts, noise model, keep and stop rules, and budgets make invalid combinations reject at the boundary. Command overrides must reproduce the accepted execution digest exactly.
 
 Evidence records separate run purpose, evaluation authority, and candidate origin. A keep is authorized mechanically only for a candidate evaluated by the accepted contract, with accepted checks, metric comparison, and noise qualification satisfied. Manual observations and imported commits do not authorize a keep until evaluated under that contract.
+
+Successful canonical results and comparison references also require verified evaluation evidence matching the recorded metric and current contract. Declared evidence authority alone is insufficient. Quarantined and superseded records cannot supply a current result. Dashboard entries project effective acceptance from the same registry. The streaming ledger fold retains the current baseline, raw and weighted best, and a witness for missing weighted components, even when those rows are outside the displayed history. Bounded history therefore cannot rebase the score or silently enable weighted mode.
 
 Legacy learning records remain visible history. Their prose and unverified references do not authorize continuation or create automatic pauses. Repeated execution failures use the accepted contract's `repeatedFailures.limit` and an exact defect identity (failure code plus registered preconditions). A changed defect or relevant precondition starts a different failure sequence. Governed investigations additionally reserve cumulative resources before work; changing methods cannot restore allowance. Required repeat measurements retain the accepted noise qualification rules.
 
