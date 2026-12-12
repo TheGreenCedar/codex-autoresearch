@@ -1,15 +1,28 @@
 import { STATUS_VALUES, finiteMetric } from "./session-core.js";
 import { redactEvidenceObject } from "./evidence-redaction.js";
-import { acceptedCurrentRuns, buildEvidenceRegistry } from "./evidence-registry.js";
+import {
+  acceptedCurrentRuns,
+  buildEvidenceRegistry,
+  evidenceStatusForRun,
+  isAcceptedCurrentRun,
+} from "./evidence-registry.js";
 import { buildAiSummary } from "./dashboard-view-model/ai-summary.js";
 import { buildMissionControl } from "./dashboard-view-model/mission-control.js";
 import { buildWatchdogSummary } from "./watchdog-summary.js";
-import { actionMetadataForKind } from "./action-metadata.js";
+import { actionTitleForKind } from "./action-metadata.js";
 import {
   dashboardReadOnlyCommand,
   stripDashboardGuidanceCommandFields,
 } from "./dashboard-command-safety.js";
 import { parseDashboardContext, type DashboardContext } from "./types/dashboard-wire.js";
+import {
+  baselineCandidate,
+  bestRunFor,
+  defaultConfig,
+  normalizeRun,
+  resolveMetricDefinition,
+} from "./dashboard-metric.js";
+import type { SessionSegment } from "../dashboard/src/types.js";
 
 export { buildAiSummary } from "./dashboard-view-model/ai-summary.js";
 export { buildMissionControl } from "./dashboard-view-model/mission-control.js";
@@ -69,6 +82,35 @@ export function buildDashboardViewModel(context: DashboardContext) {
   const measurements = current.filter((run) => run.status === "measure");
   const measurementReadout = boundedMeasurementRunReadout(measurements);
   const bestKept = bestRun(kept, String(state.config.bestDirection || "lower"));
+  const metricSession: SessionSegment = {
+    config: {
+      ...defaultConfig(),
+      ...recordOrNull(state.activeConfigEntry),
+      ...state.config,
+      name: state.config.name || "Autoresearch",
+      metricName: state.config.metricName || "metric",
+      metricUnit: state.config.metricUnit || "",
+      bestDirection: state.config.bestDirection === "higher" ? "higher" : "lower",
+    },
+    segment: Number(state.segment || 0),
+    runs: [],
+  };
+  metricSession.runs = current.map((run) => normalizeRun(run, metricSession));
+  const metricDefinition =
+    ledgerSummary?.metricDefinition ||
+    resolveMetricDefinition(metricSession, finiteMetric(state.baseline));
+  const baselineRun =
+    ledgerSummary?.baselineRun ||
+    baselineCandidate(metricSession.runs, finiteMetric(state.baseline));
+  const weightedBestKept =
+    metricDefinition.mode === "weighted_cost"
+      ? ledgerSummary
+        ? ledgerSummary.weightedBestRun
+        : bestRunFor(
+            metricSession.runs.filter((run) => isAcceptedCurrentRun(run)),
+            metricDefinition,
+          )
+      : null;
   const latestFailure = failures.at(-1) || null;
   const parallelLanes = Array.isArray(state.parallelLanes)
     ? state.parallelLanes
@@ -129,7 +171,6 @@ export function buildDashboardViewModel(context: DashboardContext) {
   });
   const trustBlockers = buildTrustBlockers({
     trustWarnings: trustContext.decisionWarnings,
-    guidedSetup,
     warnings,
     commands,
   });
@@ -196,7 +237,6 @@ export function buildDashboardViewModel(context: DashboardContext) {
   });
   const proofGaps = buildProofGaps({
     setupPlan,
-    guidedSetup,
     researchIntegrity,
     productClaimCoverage,
     trustWarnings: trustContext.decisionWarnings,
@@ -264,7 +304,7 @@ export function buildDashboardViewModel(context: DashboardContext) {
     bestVsLatest,
     handoffPacket,
     codexDiagnostics: trustBlockers,
-    staleSession: staleSessionSummary({ guidedSetup, state, warnings: trustBlockers }),
+    staleSession: staleSessionSummary({ action: actionRail[0], state, warnings: trustBlockers }),
     nextBestAction: actionRail[0],
     actionRail,
     drift,
@@ -295,7 +335,10 @@ export function buildDashboardViewModel(context: DashboardContext) {
       settings,
     },
     readout: {
+      metricDefinition,
+      baselineRun: baselineRun ? compactRun(baselineRun) : null,
       bestKept: bestKept ? compactRun(bestKept) : null,
+      weightedBestKept: weightedBestKept ? compactRun(weightedBestKept) : null,
       latestFailure: latestFailure ? compactRun(latestFailure) : null,
       measurementRuns: measurementReadout.runs,
       measurementRunCount: ledgerSummary?.measurementRunCount ?? measurements.length,
@@ -504,7 +547,7 @@ function summaryFromCanonicalNextAction(
       Array.isArray(canonical.triggeredBy) &&
       canonical.triggeredBy.includes("qualityRound")
         ? "Review completion state"
-        : canonicalTitle(kind)),
+        : actionTitleForKind(kind)),
     detail:
       cleanText(canonical.reason) || cleanText(envelope?.nextAction) || "Review before continuing.",
     command: cleanText(canonical.command),
@@ -528,30 +571,6 @@ function canonicalPriorityLabel(value: unknown): string {
   if (priority <= 8) return "Pivot";
   if (priority === 9) return "Review";
   return "Next";
-}
-
-function canonicalTitle(kind: string): string {
-  const metadata = actionMetadataForKind(kind);
-  if (metadata?.label) return metadata.label;
-  const titles: Record<string, string> = {
-    "safety-blocker": "Resolve the safety blocker",
-    "benchmark-mismatch": "Repair the benchmark mismatch",
-    "workflow-friction": "Remove workflow friction",
-    "stale-packet": "Replace the stale packet",
-    setup: "Complete setup",
-    "benchmark-command": "Add a benchmark command",
-    "partial-salvage": "Review partial results",
-    "log-decision": "Log the last packet",
-    "context-distillation": "Refresh context",
-    "decision-capsule": "Resolve the decision capsule",
-    "segment-transition": "Start a new segment",
-    "quality-gap": "Close accepted quality gaps",
-    "plateau-pivot": "Pivot before repeating the plateau",
-    watchdog: "Investigate the quiet window",
-    finalization: "Preview finalization",
-    "next-packet": "Run the next measured hypothesis",
-  };
-  return titles[kind] || "Next action";
 }
 
 const UNKNOWN = "unknown";
@@ -879,10 +898,10 @@ export function buildEvidenceChips({
       label: "Decision",
       value: decisionEnvelopeSummary?.title || "Next action",
       tone:
-        decisionEnvelopeSummary?.kind === "stale-packet" ||
+        decisionEnvelopeSummary?.kind === "replace-packet" ||
         decisionEnvelopeSummary?.kind === "setup"
           ? "warn"
-          : decisionEnvelopeSummary?.kind === "finalize-preview"
+          : decisionEnvelopeSummary?.kind === "finalize"
             ? "good"
             : "info",
       detail:
@@ -1100,7 +1119,6 @@ function buildDashboardSignals({
 
 function buildProofGaps({
   setupPlan = null,
-  guidedSetup = null,
   researchIntegrity = null,
   productClaimCoverage = null,
   trustWarnings = [],
@@ -1142,23 +1160,11 @@ function buildProofGaps({
     gaps.push({
       label: "Trust blocker",
       detail: String(warning),
-      nextAction:
-        guidedSetup?.nextStep?.nextAction?.title ||
-        guidedSetup?.nextStep?.nextAction?.reason ||
-        action?.title ||
-        action?.detail ||
-        "",
+      nextAction: action?.detail || "",
     });
   }
-  if (!gaps.length && guidedSetup?.stage === "needs-baseline") {
-    gaps.push({
-      label: "Baseline",
-      detail: "No baseline packet has been logged yet.",
-      nextAction:
-        guidedSetup?.nextStep?.nextAction?.title ||
-        guidedSetup?.nextStep?.nextAction?.reason ||
-        "Run the baseline packet, then log it with ASI.",
-    });
+  if (!gaps.length && action?.kind === "run-baseline") {
+    gaps.push({ label: "Baseline", detail: action.detail, nextAction: action.title });
   }
   return gaps.slice(0, 6);
 }
@@ -1269,21 +1275,11 @@ export function buildFinalizationPressure({
 
 export function buildTrustBlockers({
   trustWarnings = [],
-  guidedSetup = null,
   warnings = [],
   commands = [],
 }: LooseObject) {
   const commandMap = commandLookup(commands);
-  const raw = [
-    ...stringList(trustWarnings),
-    ...stringList(warnings),
-    ...(guidedSetup?.stage === "stale-last-run"
-      ? [guidedSetup?.lastRun?.freshness?.reason || guidedSetup.nextAction]
-      : []),
-    ...(guidedSetup?.stage === "limit-reached"
-      ? [guidedSetup.nextAction || "Iteration limit reached."]
-      : []),
-  ];
+  const raw = [...stringList(trustWarnings), ...stringList(warnings)];
   return unique(raw)
     .slice(0, 6)
     .map((message: string) => ({
@@ -1390,27 +1386,24 @@ export function buildHandoffPacket({
   };
 }
 
-function staleSessionSummary({ guidedSetup = null, state, warnings = [] }: LooseObject) {
-  const stage = guidedSetup?.stage || "";
-  const limitReached = Boolean(guidedSetup?.state?.limit?.limitReached);
+function staleSessionSummary({ action, state, warnings = [] }: LooseObject) {
+  const stage = action.kind;
+  const requiresRefresh =
+    stage === "replace-packet" ||
+    ["packet-budget-exhausted", "resource-exhausted"].includes(
+      state.decisionPlanProjection?.primaryBlockerCode,
+    );
   const staleWarning = warnings.find((warning: LooseObject) =>
     /stale|drift/i.test(warning.message || ""),
   );
   return {
     stale:
-      stage === "stale-last-run" ||
-      limitReached ||
+      requiresRefresh ||
       Boolean(staleWarning) ||
       (Number(state?.current?.length) > 0 && state?.baseline == null),
     stage,
-    reason:
-      staleWarning?.message ||
-      guidedSetup?.lastRun?.freshness?.reason ||
-      (limitReached ? "Iteration limit reached." : ""),
-    nextAction:
-      stage === "limit-reached"
-        ? "Extend the limit or start a new segment."
-        : guidedSetup?.nextAction || "",
+    reason: staleWarning?.message || (requiresRefresh ? action.detail : ""),
+    nextAction: action.detail,
   };
 }
 
@@ -1719,19 +1712,19 @@ function buildActionExplanation({
 
 function defaultAvoidance(kind: string): string {
   if (kind === "setup") return "Avoids a baseline built on incomplete session metadata.";
-  if (kind === "stale-packet") return "Avoids logging an old metric against newer run history.";
+  if (kind === "replace-packet") return "Avoids logging an old metric against newer run history.";
   if (kind === "log-decision")
     return "Avoids piling new experiments on top of an unrecorded packet.";
   if (kind === "benchmark-command")
     return "Avoids running an optimization loop with no repeatable measurement.";
   if (kind === "fix-blocker")
     return "Avoids trusting a loop while doctor or drift warnings are unresolved.";
-  if (kind === "baseline") return "Avoids optimizing before a comparison floor exists.";
+  if (kind === "run-baseline") return "Avoids optimizing before a comparison floor exists.";
   if (kind === "current-tree-finalization")
     return "Avoids packaging stale kept-commit history when the current branch tree is the review unit.";
   if (kind === "plateau")
     return "Avoids repeating the same experiment family after signal has flattened.";
-  if (kind === "finalize-preview")
+  if (kind === "finalize")
     return "Avoids creating review branches before the evidence packet is understood.";
   if (kind === "complete")
     return "Avoids starting another run after the accepted gap set is already closed.";
@@ -1743,18 +1736,19 @@ function defaultAvoidance(kind: string): string {
 function defaultProof(kind: string): string {
   if (kind === "setup")
     return "The session has setup files, a configured metric, and a doctorable command.";
-  if (kind === "stale-packet")
+  if (kind === "replace-packet")
     return "A fresh next packet replaces the stale one and becomes loggable.";
   if (kind === "log-decision")
     return "The last-run packet is consumed and the ledger shows the decision.";
   if (kind === "benchmark-command")
     return "Doctor confirms the command emits the configured primary metric.";
   if (kind === "fix-blocker") return "Doctor returns without blocking issues or drift warnings.";
-  if (kind === "baseline") return "Run 1 is logged and future changes compare against its metric.";
+  if (kind === "run-baseline")
+    return "The required baseline measurements are logged under the same contract.";
   if (kind === "current-tree-finalization")
     return "A finalize-current-tree preview or prerequisite logging covers the current non-session diff before review branch creation.";
   if (kind === "plateau") return "A different lane produces new evidence or a better metric.";
-  if (kind === "finalize-preview")
+  if (kind === "finalize")
     return "Finalize preview reports a ready review packet with no unresolved blockers.";
   if (kind === "complete")
     return "A fresh gap preview stays empty or finalization warnings are resolved.";
@@ -2014,6 +2008,9 @@ function compactRun(run: RunLike) {
     run: run.run,
     metric: run.metric,
     status: run.status,
+    segment: run.segment,
+    evidenceStatus: evidenceStatusForRun(run),
+    metrics: redactEvidenceObject(run.metrics || {}),
     description: redactEvidenceObject(run.description || ""),
     commit: run.commit || "",
     asi: redactEvidenceObject(run.asi || {}),

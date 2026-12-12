@@ -10,7 +10,7 @@ Keep the dashboard read-only. Run setup, packets, logging, gap work, export, and
 
 Treat a payload-unavailable screen as a trust blocker. Follow its safe `export` or `serve` recovery guidance; do not describe the missing readout as evidence. Demo data is valid only when an explicit showcase marker is visible. If live refresh fails, report that the dashboard is showing its last validated readout rather than current state.
 
-Read the focused operate view first: status, blocker, and action come from the canonical `DecisionPlan`. The terminal and dashboard must agree on decision ID, phase, action kind, blocker code, parent disposition, contract digest, and evaluator identity. The dashboard may omit or redact executable commands. Use audit for deeper evidence, not a different answer. A static export is a file artifact, so share the HTML itself; never copy or present its local `file://` location as a usable readout URL.
+Read the action first. Open Decision details for the blocker and decision identity. The terminal and dashboard must agree on decision ID, phase, action kind, blocker code, parent disposition, contract digest, and evaluator identity. The dashboard may omit or redact executable commands. Use audit for deeper evidence, not a different answer. A static export is a file artifact, so share the HTML itself; never copy or present its local `file://` location as a usable readout URL.
 
 ## Check the proof before the claim
 

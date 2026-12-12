@@ -176,14 +176,12 @@ export async function finalizePreview(args: LooseObject) {
     keptRuns,
     missingCommitCount,
   });
-  captureFinalizationDecisionFact(
-    args,
-    buildFinalizationDecisionFact({
-      ready,
-      currentTreeRecovery: actionCode === "current-tree-finalization",
-      acceptedEvidenceCount: groups.length,
-    }),
-  );
+  const decisionFact = buildFinalizationDecisionFact({
+    ready,
+    currentTreeRecovery: actionCode === "current-tree-finalization",
+    acceptedEvidenceCount: groups.length,
+  });
+  captureFinalizationDecisionFact(args, decisionFact);
   return await withProgress(
     {
       ok: true,
@@ -244,6 +242,7 @@ export async function finalizePreview(args: LooseObject) {
     ready ? "completed" : "blocked",
     "finalize-preview",
     args.canonicalDecisionProjection !== false,
+    decisionFact,
   );
 }
 
@@ -893,6 +892,7 @@ async function withProgress(
   status: string,
   kind: ProgressKind = "finalize-preview",
   projectDecision = true,
+  finalizationDecisionFact: FinalizationDecisionFact = blockedFinalizationDecisionFact(),
 ): Promise<LooseObject> {
   const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
   const label =
@@ -902,7 +902,7 @@ async function withProgress(
   const decision = projectDecision
     ? await loadCanonicalSessionDecision({
         requestedCwd: String(result.workDir || process.cwd()),
-        facts: { finalization: result },
+        facts: { finalization: result, finalizationDecisionFact },
       })
     : null;
   return {

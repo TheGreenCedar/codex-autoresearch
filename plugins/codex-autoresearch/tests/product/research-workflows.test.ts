@@ -469,7 +469,8 @@ test("delight commands provide compact state, onboarding, linting, hooks, and ne
     assert.equal(afterPayload.segment, 1);
     assert.equal(afterPayload.runs, 0);
     const afterPlan = afterPayload.decisionPlanProjection;
-    assert.equal(afterPlan.action.kind, "direct-work");
+    assert.equal(afterPlan.action.kind, "run-baseline");
+    assert.ok(afterPlan.requiredEvidence.diagnosticCodes.includes("needs-baseline"));
     assert.equal(afterPlan.capabilities["run-packet"], "allowed");
     assert.equal(afterPlan.loopDisposition.kind, "continue");
     assert.equal(afterPlan.parentDisposition.kind, "hand-back");
@@ -528,7 +529,8 @@ test("CLI exposes onboarding, prompt planning, benchmark probes, recommend-next,
     const nextPayload = JSON.parse(next.stdout);
     const nextPlan = nextPayload.decisionPlanProjection;
     assert.equal(nextPlan.kind, "decision-plan-projection");
-    assert.equal(nextPlan.action.kind, "direct-work");
+    assert.equal(nextPlan.action.kind, "run-baseline");
+    assert.ok(nextPlan.requiredEvidence.diagnosticCodes.includes("needs-baseline"));
     assert.equal(nextPlan.capabilities["run-packet"], "allowed");
     assert.equal(nextPlan.capabilities.finalize, "blocked");
     assert.equal(nextPlan.loopDisposition.kind, "continue");

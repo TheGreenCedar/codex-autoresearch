@@ -39,7 +39,7 @@ test("setup does not append elapsed metrics to explicit metric-emitting benchmar
     assert.match(payload.benchmarkLintCommand, /benchmark-lint/);
     assert.deepEqual(
       payload.firstRunChecklist.map((step) => step.step),
-      ["setup", "benchmark-lint", "doctor", "checkpoint", "baseline", "log"],
+      ["review", "accept", "state"],
     );
 
     const scriptName = process.platform === "win32" ? "autoresearch.ps1" : "autoresearch.sh";

@@ -1,15 +1,43 @@
 # Changelog
 
-All notable user-facing changes to Codex Autoresearch are recorded here.
+## 3.1.0 - 2026-12-12
 
-This project uses a root-only changelog because the root README is the public documentation surface for the plugin wrapper.
+### A promising change gets its second run
 
-Current package contract: Codex Autoresearch is a CLI/skill-only plugin. Older entries that mention MCP servers, MCP tools, or MCP resources describe historical release surfaces before the 1.3.3 removal.
+In 3.0, Autoresearch could suggest discarding a faster change before its second measurement. If you kept the edit around, the second run could be judged against the first attempt at the same edit. A change that beat the original twice could show up as a regression.
 
-## Unreleased
+In 3.1, the default comparison measures the original twice and tests one edit twice. After the first promising result, Autoresearch tells you to preserve the edit and repeat the measurement. The guide, terminal and dashboard show the same next step. You can see the original and best kept result side by side, with the evidence one click away.
 
-- Include installation, execution-boundary, and vulnerability-reporting guidance inside the plugin package. Verified runtime hydration accepts these package documents.
-- Mark synthetic credentials in security and lock-recovery tests explicitly as examples so source scans can distinguish fixtures from potential credentials without removing redaction coverage.
+### What changed in numbers
+
+| Same check on both versions | 3.0.0 | 3.1.0 |
+| --- | ---: | ---: |
+| Generated requests handled as expected | 308 / 672 | **672 / 672** |
+| Incorrect chart labels, including `80s` displayed as `8s` | 595 / 5,995 | **0 / 5,995** |
+| Words in the README, skill, Start and walkthrough | 4,832 | **2,433** |
+| Default command help, in bytes | 3,327 | **1,143** |
+
+The [request tests](plugins/codex-autoresearch/tests/product/fit-first-routing.test.ts) vary 12 prompt patterns across limits, metric directions, line endings and word order. The [chart tests](plugins/codex-autoresearch/tests/dashboard/chart-metrics.test.ts) cover whole numbers from −999 to 999 at three scales. These are controlled checks. They don’t estimate success rates on real projects.
+
+### Starting a comparison
+
+- Setup warns when the budget is too short for the default four measurements. You can still spend a smaller budget on a baseline.
+- Review the correctness tests and pass their paths to `setup --authoritative-check-paths`. Setup protects those files. The [first-run guide](plugins/codex-autoresearch/docs/start.md) walks through approval without a manual configuration edit.
+- A blank command or conflicting limits now prompt a question. Words quoted inside a benchmark command stay part of the command.
+
+### Results you can review
+
+- A saved measurement keeps its original value. Changing an input during a check invalidates the observation. Superseded or quarantined results can’t earn a keep.
+- The dashboard keeps the original comparison and the best result in view even when older runs fall outside the displayed history. Pending decisions stay provisional in live and exported views.
+- An expired budget stops new runs and leaves accepted work available for review. GitHub confirmation charges the recorded execution time, excluding the wait before you reconnect.
+- If a worker is finishing a write, `next` and `log` briefly wait for it to release the session. Each command runs once.
+- Interrupted work preserves cancellation requests and reserves the budget while a process may still be running. Appending to a log with no final newline preserves its last entry.
+
+### Windows and installation
+
+Source checkouts detect deleted, renamed and replaced files even when Git and Node spell the checkout path differently. Concurrent launches share one rebuild. If Windows briefly locks a file, Autoresearch retries the write without repeating the experiment. The Node test recipe now reports failures on Windows. The package includes installation instructions and guidance on reporting vulnerabilities.
+
+The build and test tools were updated. None of the locked versions matched the 27 dependency alerts checked for this release. The plugin still declares no runtime npm dependencies.
 
 ## 3.0.0 - 2026-09-05
 

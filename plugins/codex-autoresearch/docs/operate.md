@@ -59,7 +59,7 @@ The five statuses have deliberately narrow meanings:
 
 Pass `--revert-paths` when the cleanup scope should be narrower than configured commit paths. Check `git status --short --branch` before logging any status that may mutate Git.
 
-Use `--from-last` rather than copying a metric out of the terminal. If inline JSON is awkward in the current shell, put metrics or the structured experiment note in a file and pass `--metrics-file` or `--asi-json-file`.
+Use `--from-last` rather than copying a metric out of the terminal. A successful accepted packet must retain its evaluated primary metric; a differing `--metric` override is rejected before logging. Record a separate manual observation without `--from-last` when the value came from another source. Manual values do not authorize a measured canonical outcome or a keep. If inline JSON is awkward in the current shell, put metrics or the structured experiment note in a file and pass `--metrics-file` or `--asi-json-file`.
 
 Detailed output stores that structured experiment note in the `asi` field. It should say what Codex expected, what the evidence showed, why a rejected path should stay rejected, and what experiment would be sensible next. Learning defaults to `none`; `causal` or `discriminating` requires evidence and a concrete changed belief.
 
@@ -138,6 +138,8 @@ node scripts/autoresearch.mjs serve --cwd <project>
 
 The printed loopback URL shows live state. `export` writes a static snapshot that is useful for review but cannot prove the current packet is fresh. Neither form runs experiments or changes the session.
 
-The live readout opens in the focused operate view: read status, blocker, and next action first. Audit exposes the decision identity and evidence trail, not a different decision. The dashboard omits executable commands. During refresh, existing evidence remains visible with its last validated time. A refresh failure leaves that last known good readout in place. Static exports provide file-sharing guidance instead of presenting a local `file://` path as a shareable URL.
+The first panel shows the current decision and, when available, the baseline and best kept result. Open **Decision details** for the blocker, evidence and decision ID. Audit uses the same decision. Run commands in the CLI.
+
+The live view keeps the last validated results visible while refreshing or after a failed refresh. Share the HTML file itself for a snapshot. A local `file://` link only works on your machine.
 
 Once accepted work is starting to pile up, stop adding packets and move to [Finish](finish.md).

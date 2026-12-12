@@ -148,7 +148,8 @@ test("live server exposes health and view-model endpoints", async () => {
     const exportPayload = JSON.parse(exported.stdout);
     const exportPlan = exportPayload.viewModel.decisionPlanProjection;
     assert.equal(exportPlan.kind, "dashboard-decision-plan-projection");
-    assert.equal(exportPlan.action.kind, "direct-work");
+    assert.equal(exportPlan.action.kind, "run-baseline");
+    assert.ok(requiredEvidenceCodes(exportPlan).includes("needs-baseline"));
     assert.equal(exportPlan.capabilities["run-packet"], "allowed");
     assert.equal(exportPlan.capabilities.finalize, "blocked");
     assert.equal(exportPlan.loopDisposition.kind, "continue");
@@ -326,6 +327,11 @@ test("live server log actions stay disabled and leave last-run packets untouched
     await withLiveServer(dir, async (payload) => {
       const viewModel = await fetch(`${payload.url}view-model.json`).then((res) => res.json());
       assert.equal(viewModel.missionControl.logDecision.available, true);
+      assert.equal(viewModel.missionControl.logDecision.suggestedStatus, "measure");
+      assert.equal(
+        viewModel.decisionPlanProjection.decisionId,
+        packet.resultingDecision.decisionId,
+      );
 
       const action = await fetch(`${payload.url}actions/log-keep`, {
         method: "POST",

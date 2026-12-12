@@ -27,7 +27,7 @@ import {
   buildApprovalLedgerStatus,
 } from "./approval-ledger.js";
 import { isUnknownRecord, type UnknownRecord } from "./types/json.js";
-import { stateFromSessionRecords } from "./session-core.js";
+import { sessionLedger, stateFromSessionRecords } from "./session-core.js";
 import type { LastRunPacket } from "./types/packet.js";
 import { buildScaffoldHealth } from "./truth-signals.js";
 import { operatorWarningsForWorkDir } from "./operator-warnings.js";
@@ -40,6 +40,7 @@ import { isAcceptedCurrentRun } from "./evidence-registry.js";
 import {
   contractDerivationError,
   contractStopStatus,
+  contractReference,
   deriveExperimentContract,
 } from "./experiment-contract.js";
 import {
@@ -159,9 +160,10 @@ export function compileSessionDecision(
     ({ code }) =>
       code === "legacy-contract-acceptance-required" || code === "legacy-contract-conflict",
   );
+  const ledger = sessionLedger(snapshot.records);
   return compileDecisionPlan(snapshot, [
-    ...diagnosticsFromSnapshot(snapshot, packetFreshness, legacyContractDiagnosticPresent),
-    ...finalizationDecisionDiagnostics(facts, snapshot.workDir),
+    ...diagnosticsFromSnapshot(snapshot, ledger, packetFreshness, legacyContractDiagnosticPresent),
+    ...finalizationDecisionDiagnostics(facts, snapshot.workDir, ledger.best != null),
     ...(facts.diagnostics || []),
   ]);
 }
@@ -265,7 +267,7 @@ export async function collectSessionDecisionFacts(
     finalization = collectedFinalization.finalization;
     finalizationDecisionFact = collectedFinalization.decisionFact;
   }
-  const contractDiagnostics = await contractDecisionDiagnostics(snapshot);
+  const contractDiagnostics = await contractDecisionDiagnostics(snapshot, state);
   const diagnostics = [
     ...decisionDiagnosticsForCollectedFacts({
       guidance,
@@ -314,12 +316,12 @@ export function packetFreshnessFromSnapshot(
 
 function diagnosticsFromSnapshot(
   snapshot: CoherentSessionSnapshot,
+  state: ReturnType<typeof sessionLedger>,
   packetFreshness: UnknownRecord | null = packetFreshnessFromSnapshot(snapshot),
   legacyContractDiagnosticPresent = false,
 ): DecisionDiagnostic[] {
   const diagnostics: DecisionDiagnostic[] = [];
   const commands = continuationCommands(snapshot.workDir);
-  const state = ledgerState(snapshot.records);
   const ledgerHealth = analyzeLedgerHealth(snapshot.records, {
     parseErrors: snapshot.sourceDiagnostics.ledgerIssues,
   });
@@ -360,7 +362,7 @@ function diagnosticsFromSnapshot(
         command: commands.setupPlan,
       }),
     );
-  } else if (!state.hasMetricRun) {
+  } else if (state.baseline == null) {
     diagnostics.push(
       decisionDiagnostic("needs-baseline", {
         message: "Run and log a baseline under the accepted experiment contract.",
@@ -495,6 +497,7 @@ function isContinuationLogStatus(value: string): value is ContinuationLogStatus 
 
 async function contractDecisionDiagnostics(
   snapshot: CoherentSessionSnapshot,
+  state: ReturnType<typeof stateFromSessionRecords>,
 ): Promise<DecisionDiagnostic[]> {
   const derivation = await deriveExperimentContract({
     workDir: snapshot.workDir,
@@ -503,12 +506,24 @@ async function contractDecisionDiagnostics(
     packet: snapshot.lastRunPacket,
   });
   if (derivation.status === "accepted") {
-    const state = stateFromSessionRecords(snapshot.workDir, snapshot.records);
+    const { contract } = derivation;
     const resourceStatus = contractStopStatus(derivation.contract, {
       acceptedAt: derivation.event.timestamp,
       currentRuns: state.current,
     });
-    if (resourceStatus.status === "allowed") return [];
+    if (resourceStatus.status === "allowed") {
+      if (state.baseline == null) return [];
+      const { remaining: remainingRepeats } = contractReference(contract, state);
+      return remainingRepeats
+        ? [
+            decisionDiagnostic("needs-baseline", {
+              message: "Repeat the unchanged baseline before testing a change.",
+              command: continuationCommands(snapshot.workDir).next,
+              semantic: { remainingRepeats },
+            }),
+          ]
+        : [];
+    }
     return [
       decisionDiagnostic(
         resourceStatus.dimension === "packets" ? "packet-budget-exhausted" : "resource-exhausted",
@@ -518,7 +533,6 @@ async function contractDecisionDiagnostics(
           semantic: {
             dimension: resourceStatus.dimension,
             limit: resourceStatus.limit,
-            used: resourceStatus.used,
           },
         },
       ),
@@ -551,12 +565,23 @@ async function contractDecisionDiagnostics(
 export function finalizationDecisionDiagnostics(
   facts: SessionDecisionFacts,
   workDir = "",
+  hasKeep?: boolean,
 ): DecisionDiagnostic[] {
   const finalization = facts.finalization;
   if (!finalization) return [];
   const decisionFact = facts.finalizationDecisionFact;
   if (decisionFact?.code === "finalization-ready") {
-    return [decisionDiagnostic("finalization-ready")];
+    return [
+      decisionDiagnostic(
+        "finalization-ready",
+        workDir
+          ? {
+              message: "Review the accepted changes and evidence before finalizing.",
+              command: continuationCommands(workDir).finalizePreview,
+            }
+          : {},
+      ),
+    ];
   }
   if (decisionFact?.code === "current-tree-finalization") {
     return [
@@ -570,7 +595,22 @@ export function finalizationDecisionDiagnostics(
   const code = facts.finalizationClaimRequired
     ? "finalization-claim-blocked"
     : "finalization-blocked";
-  return [decisionDiagnostic(code)];
+  if (!workDir || hasKeep == null || facts.finalizationClaimRequired)
+    return [decisionDiagnostic(code)];
+  return [
+    decisionDiagnostic(
+      code,
+      hasKeep
+        ? {
+            message: "Review what prevents the accepted change from being finalized.",
+            command: continuationCommands(workDir).finalizePreview,
+          }
+        : {
+            message:
+              "No change has qualified yet. Finish any required repeats before testing a different change.",
+          },
+    ),
+  ];
 }
 
 async function collectFinalizationFacts({
@@ -670,7 +710,8 @@ function decisionDiagnosticsForCollectedFacts({
   if (sourceCleanliness.sourceDirty === true && !hasFreshPacketAuthority) {
     diagnostics.push(
       decisionDiagnostic("dirty-source", {
-        message: "Review the dirty source tree before authorizing packet evidence.",
+        message:
+          "Review the source diff. If it is the candidate awaiting a repeat, leave it unchanged for that measurement.",
       }),
     );
   }
@@ -701,45 +742,6 @@ function decisionDiagnosticsForCollectedFacts({
   return diagnostics;
 }
 
-function ledgerState(records: readonly UnknownRecord[]): {
-  config: UnknownRecord;
-  hasMetricRun: boolean;
-  runCount: number;
-  segment: number;
-} {
-  let config: UnknownRecord = {
-    name: null,
-    metricName: "metric",
-    metricUnit: "",
-    bestDirection: "lower",
-  };
-  let segment = 0;
-  let runCount = 0;
-  let hasMetricRun = false;
-  for (const record of records) {
-    if (record.type === "config") {
-      if (runCount > 0) segment += 1;
-      config = {
-        name: record.name || config.name,
-        metricName: record.metricName || config.metricName,
-        metricUnit: record.metricUnit ?? config.metricUnit,
-        bestDirection: record.bestDirection === "higher" ? "higher" : "lower",
-      };
-    }
-    if (record.run != null) {
-      runCount += 1;
-      if (
-        finiteNumber(record.metric) != null &&
-        record.status !== "crash" &&
-        record.status !== "checks_failed"
-      ) {
-        hasMetricRun = true;
-      }
-    }
-  }
-  return { config, hasMetricRun, runCount, segment };
-}
-
 function object(value: unknown): UnknownRecord {
   return objectOrNull(value) || {};
 }
@@ -750,8 +752,4 @@ function objectOrNull(value: unknown): UnknownRecord | null {
 
 function stringValue(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

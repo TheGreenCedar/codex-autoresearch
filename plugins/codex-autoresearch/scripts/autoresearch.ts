@@ -15,7 +15,11 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { fileURLToPath } from "node:url";
 import { decisionGuidance } from "../lib/decision-guidance.js";
-import { decisionDiagnostic, type DecisionPlan } from "../lib/decision-compiler.js";
+import {
+  decisionCommandParts,
+  decisionDiagnostic,
+  type DecisionPlan,
+} from "../lib/decision-compiler.js";
 import {
   projectCompactDecisionPlan,
   projectDashboardDecisionPlan,
@@ -57,13 +61,10 @@ import {
   renderShellCommand,
   type CommandShell,
 } from "../lib/command-rendering.js";
-import {
-  actionToolNameForKind,
-  actionTitleForKind,
-  resolveActionCommand,
-} from "../lib/action-metadata.js";
+import { actionToolNameForKind, actionTitleForKind } from "../lib/action-metadata.js";
 import { renderCliHelp } from "../lib/cli/help.js";
 import {
+  commandDefinitionForCli,
   commandRequiresSessionMutationLock,
   commandUsesSessionDecisionProtocol,
   compatibilityErrorForCli,
@@ -92,6 +93,7 @@ import { resolveInitialSessionMutationRoute } from "../lib/coherent-session-snap
 import { buildDriftReport, runtimeProvenance } from "../lib/drift-doctor.js";
 import { analyzeExperimentEconomics } from "../lib/experiment-economics.js";
 import {
+  DEFAULT_QUALIFICATION_REPEATS,
   acceptedExperimentContractForMutation,
   appendExperimentContractAcceptance,
   contractDerivationError,
@@ -473,45 +475,66 @@ function scopeWarningsFromArgs(args: LooseObject): string[] {
   return warnings;
 }
 
-function firstRunChecklist({
-  setupCommand,
-  benchmarkLintCommand,
-  doctorCommand,
-  checkpoint,
-  baselineCommand,
-  logCommand,
-}: LooseObject) {
-  const steps = [
-    { step: "setup", command: setupCommand, purpose: "Create or refresh the session files." },
-  ];
-  if (benchmarkLintCommand) {
-    steps.push({
-      step: "benchmark-lint",
-      command: benchmarkLintCommand,
-      purpose: "Validate that the benchmark emits the primary METRIC line before running it live.",
-    });
-  }
-  steps.push({
-    step: "doctor",
-    command: doctorCommand,
-    purpose: "Run setup/readiness checks and confirm the benchmark contract.",
-  });
-  if (checkpoint?.commands?.length) {
-    steps.push({
-      step: "checkpoint",
-      command: checkpoint.commands.join(" && "),
-      purpose: "Commit generated session files before experiment-scoped keep commits.",
-    });
-  }
-  steps.push(
-    { step: "baseline", command: baselineCommand, purpose: "Run the first measured packet." },
+function firstRunChecklist(workDir: string, shell: CommandShell, setup?: string) {
+  const command = (verb: string, ...args: string[]) =>
+    commandLine(
+      [
+        "node",
+        path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
+        verb,
+        "--cwd",
+        workDir,
+        ...args,
+      ],
+      shell,
+    );
+  const segment = (flag: string) =>
+    command("new-segment", "--reason", "Accept experiment contract", flag);
+  return [
+    ...(setup ? [{ step: "setup", command: setup, purpose: "Prepare the session files." }] : []),
     {
-      step: "log",
-      command: logCommand,
-      purpose: "Record the packet with status and ASI before starting another run.",
+      step: "review",
+      command: segment("--dry-run"),
+      purpose: "Verify the workload, independent checks, paths and limits.",
     },
-  );
-  return steps;
+    {
+      step: "accept",
+      command: segment("--yes"),
+      purpose: "Record the reviewed contract only after approval.",
+    },
+    {
+      step: "state",
+      command: command("state", "--report"),
+      purpose: "Follow the current decision before running a measurement.",
+    },
+  ];
+}
+
+// The default comparison starts with no evidence. Existing sessions use their accepted noise policy.
+function comparisonBudget(packetLimit: number | null) {
+  if (packetLimit == null) return null;
+  const minimum = 2 * DEFAULT_QUALIFICATION_REPEATS;
+  const shortfall = Math.max(0, minimum - packetLimit);
+  return {
+    packetLimit,
+    minimum,
+    shortfall,
+    ...(shortfall
+      ? {
+          warning: `The default comparison needs ${DEFAULT_QUALIFICATION_REPEATS} baseline and ${DEFAULT_QUALIFICATION_REPEATS} candidate runs. With ${packetLimit} you can measure, but cannot keep an improvement.`,
+        }
+      : {}),
+  };
+}
+
+function authoritativeCheckPaths(args: LooseObject) {
+  const raw = args.authoritative_check_paths ?? args.authoritativeCheckPaths;
+  if (raw == null) return [];
+  const paths = normalizeRelativePaths(raw, "authoritativeCheckPaths");
+  if (!paths.length || !String(args.checks_command ?? args.checksCommand ?? "").trim()) {
+    throw new Error("--authoritative-check-paths requires reviewed paths and --checks-command.");
+  }
+  return paths;
 }
 
 async function setupPlan(args: any) {
@@ -558,18 +581,26 @@ async function setupPlan(args: any) {
   );
   const checksCommand = planArgs.checks_command || planArgs.checksCommand || "";
   const metricName = validateMetricName(planArgs.metric_name || planArgs.metricName || "seconds");
-  const qualityConstraints = uniqueQualityConstraints([
-    ...qualityConstraintsFromInput(planArgs.quality_constraints ?? planArgs.qualityConstraints),
-    ...qualityConstraintsForText(
-      [
-        planArgs.goal,
-        planArgs.name,
-        benchmarkCommand,
-        checksCommand,
-        listOption(planArgs.constraints).join(" "),
-      ].join(" "),
-    ),
-  ]);
+  const checkPaths = authoritativeCheckPaths(planArgs);
+  const configured = Boolean(state.config.name || Object.keys(config || {}).length);
+  const budget = configured
+    ? null
+    : comparisonBudget(
+        positiveIntegerOption(
+          planArgs.packet_budget ?? planArgs.packetBudget,
+          setupMaxIterations,
+          "packetBudget",
+        ),
+      );
+  if (!configured) {
+    if (!checksCommand && !(await defaultChecksCommand(workDir))) missing.push("checks_command");
+    if (!commitPaths.length && !listOption(planArgs.filesInScope ?? planArgs.files_in_scope).length)
+      missing.push("scope");
+    if (!budget) missing.push("packet_budget");
+  }
+  const qualityConstraints = uniqueQualityConstraints(
+    qualityConstraintsFromInput(planArgs.quality_constraints ?? planArgs.qualityConstraints),
+  );
   const benchmarkPrintsMetric = explicitBenchmarkPrintsMetric(planArgs);
   const benchmarkMode = {
     explicitCommand: Boolean(benchmarkCommand),
@@ -610,6 +641,7 @@ async function setupPlan(args: any) {
         ]
       : []),
     ...(checksCommand ? ["--checks-command", checksCommand] : []),
+    ...(checkPaths.length ? ["--authoritative-check-paths", checkPaths.join(",")] : []),
     ...(listOption(planArgs.files_in_scope ?? planArgs.filesInScope).length
       ? ["--files-in-scope", listOption(planArgs.files_in_scope ?? planArgs.filesInScope).join(",")]
       : []),
@@ -669,18 +701,6 @@ async function setupPlan(args: any) {
     ...catalogTrustArgs,
   ];
   const command = commandLine(commandArgs, shellKind);
-  const doctorCommand = commandLine(
-    [
-      "node",
-      path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
-      "doctor",
-      "--cwd",
-      workDir,
-      "--check-benchmark",
-      ...catalogTrustArgs,
-    ],
-    shellKind,
-  );
   const benchmarkLintCommand = benchmarkCommand
     ? commandLine(
         [
@@ -716,21 +736,6 @@ async function setupPlan(args: any) {
     ["node", path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"), "next", "--cwd", workDir],
     shellKind,
   );
-  const logCommand = commandLine(
-    [
-      "node",
-      path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
-      "log",
-      "--cwd",
-      workDir,
-      "--from-last",
-      "--status",
-      "measure",
-      "--description",
-      "Baseline measurement",
-    ],
-    shellKind,
-  );
   const guideCommand = commandLine(
     ["node", path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"), "guide", "--cwd", workDir],
     shellKind,
@@ -750,53 +755,10 @@ async function setupPlan(args: any) {
     benchmarkCommand,
     checksCommand,
   });
-  const preSetupCheckpoint =
-    commitPaths.length > 0
-      ? {
-          paths: [
-            path.relative(workDir, resolveSessionPaths({ workDir }).notesPath),
-            path.relative(workDir, resolveSessionPaths({ workDir }).ideasPath),
-            shellKind === "bash" ? "autoresearch.sh" : "autoresearch.ps1",
-            "autoresearch.config.json",
-          ],
-          commands: [
-            commandLine(
-              [
-                "git",
-                "add",
-                "--",
-                path.relative(workDir, resolveSessionPaths({ workDir }).notesPath),
-                path.relative(workDir, resolveSessionPaths({ workDir }).ideasPath),
-                shellKind === "bash" ? "autoresearch.sh" : "autoresearch.ps1",
-                "autoresearch.config.json",
-              ],
-              shellKind,
-            ),
-            commandLine(
-              [
-                "git",
-                "commit",
-                "-m",
-                `Start autoresearch session: ${planArgs.name || "Autoresearch session"}`,
-              ],
-              shellKind,
-            ),
-          ],
-          note: "Run after setup creates files and before the first experiment-scoped keep commit.",
-        }
-      : null;
-  const checklist = firstRunChecklist({
-    setupCommand: command,
-    benchmarkLintCommand,
-    doctorCommand,
-    checkpoint: preSetupCheckpoint,
-    baselineCommand,
-    logCommand,
-  });
-  const configured = Boolean(config && Object.keys(config).length > 0);
-  const hasMissingEssentials = missing.length > 0;
-  const configuredNextCommand = doctorCommand || guideCommand;
-  const safeNextCommand = configured && !hasMissingEssentials ? configuredNextCommand : command;
+  const resume = configured && !missing.length && !requestedRecipe;
+  const firstRun = firstRunChecklist(workDir, shellKind, command);
+  const stateCommand = firstRun[firstRun.length - 1].command;
+  const checklist = resume ? firstRun.slice(-1) : firstRun;
   return {
     ok: true,
     workDir,
@@ -816,38 +778,34 @@ async function setupPlan(args: any) {
     scaffoldHealth,
     researchIntegrity,
     integrityPreflight,
-    nextCommand: safeNextCommand,
+    comparisonBudget: budget,
+    nextCommand: resume ? stateCommand : command,
     guideCommand,
     baselineCommand,
     missingEssentials: missing,
-    nextStep:
-      configured && !hasMissingEssentials
-        ? sharedNextStep({
-            stage: "configured-session",
-            title: "Verify configured session",
-            reason: "Session setup is present; verify benchmark and state before packet work.",
-            command: configuredNextCommand,
-            toolName: "doctor",
-            safety: "read_or_check",
-            missingEssentials: [],
-          })
-        : sharedNextStep({
-            stage: "setup-repair",
-            title: "Create session setup",
-            reason: missing.length
-              ? `Setup still needs: ${missing.join(", ")}.`
-              : "Create or refresh the Autoresearch session files before the first packet.",
-            command,
-            toolName: "setup_session",
-            safety: "state_mutation",
-            missingEssentials: missing,
-          }),
+    nextStep: resume
+      ? sharedNextStep({
+          stage: "configured-session",
+          title: "Read the current decision",
+          reason: "Check the active session before running another measurement.",
+          command: stateCommand,
+          toolName: "state",
+        })
+      : sharedNextStep({
+          stage: "setup-repair",
+          title: "Create session setup",
+          reason: missing.length
+            ? `Setup still needs: ${missing.join(", ")}.`
+            : (budget?.warning ?? "Prepare the session, then review the contract."),
+          command,
+          toolName: "setup_session",
+          safety: "state_mutation",
+          missingEssentials: missing,
+        }),
     firstRunChecklist: checklist,
     guidedFlow: checklist,
     notes: [
-      "setup-plan is read-only.",
-      "Before the first live packet, run benchmark-lint or doctor --check-benchmark so a broken or expensive benchmark is caught early.",
-      "Generated recipe scripts remain inspectable and should be checkpointed before experiment-scoped keep commits.",
+      ...(budget?.warning ? [budget.warning] : []),
       benchmarkMode.note,
       ...scopeWarnings.map((warning: any) => `Scope warning: ${warning}`),
     ],
@@ -878,137 +836,49 @@ function sharedNextStep({
   };
 }
 
-function guidedNextStep({
-  stage,
-  nextAction,
-  setup,
-  commands,
-  lastRunFreshness = null,
-}: LooseObject) {
-  const replacementAction = commands?.replaceLast || "";
-  if (stage === "needs-setup" || stage === "needs-benchmark-command") {
-    return sharedNextStep({
-      stage: "setup-repair",
-      title: "Repair setup",
-      reason: nextAction,
-      command: commands?.setup || setup?.nextCommand || "",
-      toolName: "setup_session",
-      safety: "state_mutation",
-      missingEssentials: setup?.missing || setup?.missingEssentials || [],
-    });
-  }
-  if (stage === "stale-last-run") {
-    return sharedNextStep({
-      stage: "log-decision",
-      title: "Replace stale packet",
-      reason: nextAction || "The saved packet no longer matches current state.",
-      command: replacementAction,
-      toolName: "next_experiment",
-      safety: "process_start",
-      staleState: {
-        stale: true,
-        reason: lastRunFreshness?.reason || nextAction || "",
-        replacementAction,
-      },
-    });
-  }
-  if (stage === "needs-log-decision") {
-    return sharedNextStep({
-      stage: "log-decision",
-      title: "Log packet decision",
-      reason: nextAction,
-      command: commands?.logLast || "",
-      toolName: "log_experiment",
-      safety: "git_mutation",
-    });
-  }
-  if (stage === "limit-reached") {
-    return sharedNextStep({
-      stage: "segment-reset",
-      title: "Start or extend segment",
-      reason: nextAction,
-      command: commands?.newSegmentDryRun || "",
-      toolName: "new_segment",
-      safety: "state_mutation",
-    });
-  }
+function guidedAction({
+  kind,
+  reason,
+  command,
+}: {
+  kind: string;
+  reason: string;
+  command: string;
+}) {
+  const definition = commandDefinitionForCli(decisionCommandParts(command).command);
   return sharedNextStep({
-    stage: "baseline-packet",
-    title: stage === "ready" ? "Run next packet" : "Run baseline packet",
-    reason: nextAction || "Run one measured packet, then log the decision with ASI.",
-    command: commands?.baseline || "",
-    toolName: "next_experiment",
-    safety: "process_start",
-  });
-}
-
-function canonicalActionForGuidedSetup({ doctor, stage }: LooseObject): LooseObject | null {
-  const plan = compactRecord(doctor?.decisionPlan);
-  const action = compactRecord(plan?.action);
-  const capabilities = compactRecord(plan?.capabilities);
-  const runPacket = compactRecord(capabilities?.["run-packet"]);
-  if (!action || runPacket?.status === "allowed") return null;
-  if (
-    (stage === "stale-last-run" && action.kind === "replace-packet") ||
-    (stage === "needs-log-decision" && action.kind === "log-decision") ||
-    (stage === "needs-setup" && action.kind === "setup") ||
-    (stage === "needs-benchmark-command" && action.kind === "configure-benchmark")
-  ) {
-    return null;
-  }
-  return action;
-}
-
-function canonicalGuidedNextStep({ action, commands, fallbackReason }: LooseObject) {
-  const kind = String(action?.kind || "doctor");
-  const command = resolveActionCommand(kind, commands, {
-    explicitCommand: action?.command,
-  });
-  return sharedNextStep({
-    stage: guidedStageForCanonicalKind(kind),
-    title: actionTitleForKind(kind, "Resolve loop blocker"),
-    reason:
-      actionMessage(action) || fallbackReason || "Resolve the loop blocker before packet work.",
+    stage: kind,
+    title: actionTitleForKind(kind),
+    reason,
     command,
-    toolName: guidedToolNameForCanonicalKind(kind),
-    safety: guidedSafetyForCanonicalKind(kind),
+    toolName: definition?.name ?? actionToolNameForKind(kind),
+    safety: definition?.actionPolicy ?? "read",
   });
-}
-
-function guidedStageForCanonicalKind(kind: string): string {
-  if (kind === "setup" || kind === "benchmark-command") return "setup-repair";
-  if (kind === "segment-transition") return "segment-reset";
-  if (kind === "finalization" || kind === "finalize-preview") return "finalization-preview";
-  return kind || "doctor";
-}
-
-function guidedToolNameForCanonicalKind(kind: string): string {
-  return actionToolNameForKind(kind);
-}
-
-function guidedSafetyForCanonicalKind(kind: string): string {
-  if (kind === "setup" || kind === "segment-transition") return "state_mutation";
-  if (kind === "next-packet" || kind === "baseline") return "process_start";
-  if (kind === "log-decision") return "git_mutation";
-  return "read";
 }
 
 async function promptPlan(args: LooseObject): Promise<LooseObject> {
   const { workDir, config } = resolveWorkDir(args.working_dir || args.cwd);
   const prompt = String(args.prompt || args.goal || args.request || "").trim();
   if (!prompt) throw new Error("prompt-plan requires --prompt <text>.");
-  const directFit = classifyFit({ prompt, session: null });
-  if (directFit.disposition === "continue-direct") {
-    return {
-      ok: true,
-      workDir,
-      kind: "codex-autoresearch-prompt-plan",
-      prompt,
-      fit: directFit,
-      directEvidence: directFit.nextAction.capsule,
-      nextAction: directFit.nextAction,
-    };
-  }
+  const initial = classifyFit({ prompt, session: null });
+  const result = (fit: ReturnType<typeof classifyFit>) => ({
+    ok: true,
+    workDir,
+    kind: "codex-autoresearch-prompt-plan",
+    prompt,
+    fit,
+    nextAction: fit.nextAction,
+    ...(fit.disposition === "continue-direct" ? { directEvidence: fit.nextAction.capsule } : {}),
+    ...(fit.disposition === "run-loop"
+      ? {
+          contractCandidate: fit.contract,
+          ...(fit.sessionRelation === "none"
+            ? { comparisonBudget: comparisonBudget(fit.contract.maxIterations) }
+            : {}),
+        }
+      : {}),
+  });
+  if (initial.disposition === "continue-direct") return result(initial);
   const records = loadSessionRecords(workDir);
   const sessionConfig = records.length
     ? { ...stateFromSessionRecords(workDir, records).config, ...config }
@@ -1029,52 +899,7 @@ async function promptPlan(args: LooseObject): Promise<LooseObject> {
       );
     }
   }
-  const fit = classifyFit({ prompt, session });
-  if (fit.disposition === "continue-direct") {
-    return {
-      ok: true,
-      workDir,
-      kind: "codex-autoresearch-prompt-plan",
-      prompt,
-      fit,
-      directEvidence: fit.nextAction.capsule,
-      nextAction: fit.nextAction,
-    };
-  }
-  if (fit.disposition === "needs-user") {
-    return {
-      ok: true,
-      workDir,
-      kind: "codex-autoresearch-prompt-plan",
-      prompt,
-      fit,
-      nextAction: fit.nextAction,
-    };
-  }
-  return {
-    ok: true,
-    workDir,
-    kind: "codex-autoresearch-prompt-plan",
-    prompt,
-    fit,
-    contractCandidate: fit.contract,
-    nextAction: fit.nextAction,
-  };
-}
-
-function qualitySensitivePerformanceDomain(text: string): string[] {
-  const normalized = text.toLowerCase();
-  const domains: string[] = [];
-  if (/(retrieval|search|semantic|ranking|ranker|recall|mrr|accuracy)/.test(normalized)) {
-    domains.push("retrieval_quality");
-  }
-  if (/(accessibility|wcag|keyboard|screen reader|aria)/.test(normalized)) {
-    domains.push("accessibility_quality");
-  }
-  if (/(safety|security|auth|permission|data integrity|migration)/.test(normalized)) {
-    domains.push("safety_integrity");
-  }
-  return domains;
+  return result(session ? classifyFit({ prompt, session }) : initial);
 }
 
 type QualityConstraint = {
@@ -1082,17 +907,6 @@ type QualityConstraint = {
   guidance: string;
   requiredBeforePromotion: boolean;
 };
-
-function qualityConstraintsForText(text: string): QualityConstraint[] {
-  return qualitySensitivePerformanceDomain(text).map((domain) => ({
-    domain,
-    requiredBeforePromotion: true,
-    guidance:
-      domain === "retrieval_quality"
-        ? "Add or identify recall/MRR/hit@k/ranking checks before treating speed wins as product-grade."
-        : "Add or identify a correctness check before promotion.",
-  }));
-}
 
 function qualityConstraintsFromInput(value: unknown): QualityConstraint[] {
   let parsed = value;
@@ -1168,101 +982,26 @@ async function guidedSetup(args: LooseObject): Promise<LooseObject> {
   const lastRun = await readLastRunPacket(workDir).catch((): null => null);
   const lastRunFingerprint = lastRun ? await lastRunPacketFingerprint(workDir).catch(() => "") : "";
   const lastRunFreshness = lastRun ? await lastRunPacketFreshness(workDir, lastRun, config) : null;
-  const lastRunLogStatus = lastRun
-    ? lastRun.decision?.safeSuggestedStatus ||
-      lastRun.decision?.suggestedStatus ||
-      (lastRun.decision?.allowedStatuses?.length === 1
-        ? lastRun.decision.allowedStatuses[0]
-        : "discard")
-    : "";
-  const replaceLastRunCommand = await replacementNextCommandForLastRun(
-    workDir,
-    lastRun,
-    setup.defaultBenchmarkCommandReady,
-  );
-  const dashboardCommand = commandLine([
-    "node",
-    path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
-    "serve",
-    "--cwd",
-    workDir,
-  ]);
-  const baselineCommand = setup.baselineCommand;
-  const logCommand = lastRun
-    ? commandLine([
-        "node",
-        path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
-        "log",
-        "--cwd",
-        workDir,
-        "--from-last",
-        "--status",
-        lastRunLogStatus,
-        "--description",
-        "Describe the last packet",
-      ])
-    : setup.guidedFlow.find((step: any) => step.step === "log")?.command;
-  let stage = "ready";
-  let nextAction = "Run the next measured packet.";
-  if ((setup.missing.length || !state.config.name) && state.runs === 0) {
-    stage = "needs-setup";
-    nextAction = "Create or complete the session setup before running a baseline.";
-  } else if (lastRun && lastRunFreshness?.fresh === false) {
-    stage = "stale-last-run";
-    nextAction = lastRunFreshness.reason;
-  } else if (lastRun) {
-    stage = "needs-log-decision";
-    nextAction = "Log the last packet with an allowed status before starting another run.";
-  } else if (state.runs === 0) {
-    stage = "needs-baseline";
-    nextAction = "Run and log a baseline before trying optimizations.";
-  } else if (state.limit.limitReached) {
-    stage = "limit-reached";
-    nextAction = "Export the dashboard or extend the iteration limit.";
-  } else if (!setup.defaultBenchmarkCommandReady) {
-    stage = "needs-benchmark-command";
-    nextAction =
-      "Add autoresearch.ps1 or autoresearch.sh, or run setup with a benchmark command before using next.";
-  }
+  const { action } = state.decisionPlan as DecisionPlan;
+  const stage = action.kind;
+  const nextAction = action.reason;
+  const nextStep = guidedAction(action);
+  const available = continuationCommands(workDir);
   const commands = {
     setup: setup.nextCommand,
     benchmarkLint: setup.benchmarkLintCommand,
-    doctor: setup.guidedFlow.find((step: any) => step.step === "doctor")?.command,
-    checkpoint:
-      setup.firstRunChecklist.find((step: any) => step.step === "checkpoint")?.command || "",
-    baseline: baselineCommand,
-    logLast: logCommand,
-    replaceLast: replaceLastRunCommand,
-    dashboard: dashboardCommand,
-    newSegmentDryRun: commandLine([
-      "node",
-      path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"),
-      "new-segment",
-      "--cwd",
+    doctor: available.doctor,
+    checkpoint: "",
+    baseline: setup.baselineCommand,
+    logLast: stage === "log-decision" ? action.command : "",
+    replaceLast: await replacementNextCommandForLastRun(
       workDir,
-      "--dry-run",
-    ]),
+      lastRun,
+      setup.defaultBenchmarkCommandReady,
+    ),
+    dashboard: available.liveDashboard,
+    newSegmentDryRun: available.newSegmentDryRun,
   };
-  const canonicalGuideAction = canonicalActionForGuidedSetup({
-    doctor,
-    stage,
-  });
-  let nextStep = guidedNextStep({
-    stage,
-    nextAction,
-    setup,
-    commands,
-    lastRunFreshness,
-  });
-  if (canonicalGuideAction) {
-    stage = String(canonicalGuideAction.kind || stage);
-    nextAction = actionMessage(canonicalGuideAction) || doctor.nextAction || nextAction;
-    nextStep = canonicalGuidedNextStep({
-      action: canonicalGuideAction,
-      commands,
-      fallbackReason: nextAction,
-    });
-  }
   return {
     ok: doctor.issues.length === 0,
     workDir,
@@ -1293,7 +1032,7 @@ async function guidedSetup(args: LooseObject): Promise<LooseObject> {
           allowedStatuses: lastRun.decision?.allowedStatuses || [],
           suggestedStatus: lastRun.decision?.suggestedStatus || "",
           rawSuggestedStatus: lastRun.decision?.rawSuggestedStatus || "",
-          safeSuggestedStatus: lastRun.decision?.safeSuggestedStatus || lastRunLogStatus,
+          safeSuggestedStatus: lastRun.decision?.safeSuggestedStatus || "",
           statusGuidance: lastRun.decision?.statusGuidance || "",
           asiTemplate: lastRun.decision?.asiTemplate || {},
           diversityGuidance:
@@ -1330,49 +1069,32 @@ async function compactGuidedSetup({ workDir, config, readCache }: LooseObject) {
   const canonicalNextAction = compactRecord(compactPlan?.action);
   const shouldReadLastRun =
     state.requiresLogDecision === true ||
-    ["log-decision", "stale-packet"].includes(String(canonicalNextAction?.kind || ""));
+    ["log-decision", "replace-packet"].includes(String(canonicalNextAction?.kind || ""));
   const lastRun = shouldReadLastRun
     ? await readLastRunPacket(workDir).catch((): null => null)
     : null;
   const lastRunFingerprint = lastRun ? await lastRunPacketFingerprint(workDir).catch(() => "") : "";
   const lastRunFreshness = lastRun ? await lastRunPacketFreshness(workDir, lastRun, config) : null;
-  const lastRunLogStatus = lastRun
-    ? lastRun.decision?.safeSuggestedStatus ||
-      lastRun.decision?.suggestedStatus ||
-      (lastRun.decision?.allowedStatuses?.length === 1 ? lastRun.decision.allowedStatuses[0] : "")
-    : "";
-  const stage =
-    compactGuidedStage(canonicalNextAction?.kind) ||
-    (state.runs === 0 ? "needs-baseline" : state.limitReached ? "limit-reached" : "ready");
-  const nextAction =
-    canonicalNextAction?.reason || state.nextAction || "Continue from compact state.";
+  const stage = String(canonicalNextAction?.kind || "doctor");
+  const nextAction = state.nextAction || "Read the current decision.";
+  const command = String(canonicalNextAction?.command || "");
+  const step = guidedAction({ kind: stage, reason: nextAction, command });
   return {
     ok: state.ok !== false,
     workDir,
     compact: true,
     stage,
     nextAction,
-    nextStep: {
-      stage,
-      nextAction: {
-        kind: canonicalNextAction?.kind || stage,
-        title: actionTitleForKind(canonicalNextAction?.kind, "Next action"),
-        command: canonicalNextAction?.command || state.commands?.state || "",
-        safety: canonicalNextAction?.safety || "read_only",
-      },
-    },
+    nextStep: { stage, nextAction: { kind: stage, ...step.nextAction } },
     state,
-    commands: {
-      state: state.commands?.state || "",
-      primary: canonicalNextAction?.command || state.commands?.state || "",
-    },
+    commands: { state: state.commands?.state || "", primary: command },
     lastRun: lastRun
       ? {
           ok: lastRun.ok,
           allowedStatuses: lastRun.decision?.allowedStatuses || [],
           suggestedStatus: lastRun.decision?.suggestedStatus || "",
           rawSuggestedStatus: lastRun.decision?.rawSuggestedStatus || "",
-          safeSuggestedStatus: lastRun.decision?.safeSuggestedStatus || lastRunLogStatus,
+          safeSuggestedStatus: lastRun.decision?.safeSuggestedStatus || "",
           statusGuidance: lastRun.decision?.statusGuidance || "",
           asiTemplate: lastRun.decision?.asiTemplate || {},
           metric: lastRun.decision?.metric ?? null,
@@ -1384,25 +1106,6 @@ async function compactGuidedSetup({ workDir, config, readCache }: LooseObject) {
       : null,
     settings: dashboardSettings(config),
   };
-}
-
-function compactGuidedStage(kind: unknown): string {
-  switch (String(kind || "")) {
-    case "baseline":
-      return "needs-baseline";
-    case "benchmark-command":
-      return "needs-benchmark-command";
-    case "log-decision":
-      return "needs-log-decision";
-    case "setup":
-      return "needs-setup";
-    case "stale-packet":
-      return "stale-last-run";
-    case "segment-transition":
-      return "limit-reached";
-    default:
-      return String(kind || "");
-  }
 }
 
 async function onboardingPacket(args: LooseObject): Promise<LooseObject> {
@@ -1422,22 +1125,18 @@ async function onboardingPacket(args: LooseObject): Promise<LooseObject> {
       checkInstalled: true,
       explain: true,
       jsonFull: true,
-    }).catch(
-      (error: any): LooseObject => ({
-        ok: false,
-        issues: [error.message],
-        warnings: [] as string[],
-        drift: null as LooseObject | null,
-        nextAction: "Fix doctor before running packets.",
-      }),
-    ),
-    recommendNext({ cwd: workDir, compact: true, readCache }).catch(
-      (error: any): LooseObject => ({
-        ok: false,
-        action: null as LooseObject | null,
-        nextAction: error.message,
-      }),
-    ),
+    }).catch((error: any): LooseObject => ({
+      ok: false,
+      issues: [error.message],
+      warnings: [] as string[],
+      drift: null as LooseObject | null,
+      nextAction: "Fix doctor before running packets.",
+    })),
+    recommendNext({ cwd: workDir, compact: true, readCache }).catch((error: any): LooseObject => ({
+      ok: false,
+      action: null as LooseObject | null,
+      nextAction: error.message,
+    })),
   ]);
   const commands = continuationCommands(workDir);
   const guidePacket = guide as LooseObject;
@@ -1978,7 +1677,7 @@ async function recipeCommand(subcommand: string, args: any) {
         ? `Detected project shape matches ${recipe.title}.`
         : "No built-in recipe matched strongly; use custom setup.",
       nextCommand: setup.nextCommand,
-      doctorCommand: setup.guidedFlow.find((step: any) => step.step === "doctor")?.command || "",
+      doctorCommand: continuationCommands(workDir).doctor,
     };
   }
   if (subcommand === "show") {
@@ -2363,20 +2062,13 @@ async function appendRuntimeConfigFile(files: any[], sessionCwd: any, updates: a
   files.push(await writeSessionFile(configPath, content, { overwrite: true, root: sessionCwd }));
 }
 
-async function appendRuntimeConfigUpdates(files: any[], sessionCwd: any, updates: LooseObject) {
-  if (Object.keys(updates).length > 0) {
-    await appendRuntimeConfigFile(files, sessionCwd, updates);
-  }
-}
-
 async function appendSetupRuntimeConfig(
   files: any[],
   sessionCwd: any,
   args: LooseObject,
   options: {
+    checkPaths?: string[];
     includeRecipe?: boolean;
-    includeRecipeCatalogProvenance?: boolean;
-    grouped?: boolean;
   } = {},
 ) {
   const maxIterations = positiveIntegerOption(
@@ -2385,31 +2077,39 @@ async function appendSetupRuntimeConfig(
     "maxIterations",
   );
   const commitPaths = normalizeRelativePaths(args.commit_paths ?? args.commitPaths, "commitPaths");
-  const runtimeUpdates = runtimeConfigUpdatesFromArgs(args);
-
-  if (options.grouped) {
-    const nextConfig: LooseObject = { ...runtimeUpdates };
-    if (maxIterations != null) nextConfig.maxIterations = maxIterations;
-    if (commitPaths.length > 0) nextConfig.commitPaths = commitPaths;
-    await appendRuntimeConfigUpdates(files, sessionCwd, nextConfig);
-    return;
-  }
-
-  const setupConfig: LooseObject = {};
-  if (maxIterations != null) setupConfig.maxIterations = maxIterations;
+  const updates = runtimeConfigUpdatesFromArgs(args);
+  if (maxIterations != null) updates.maxIterations = maxIterations;
+  if (commitPaths.length) updates.commitPaths = commitPaths;
+  const config = readConfig(sessionCwd);
+  const scope = normalizeRelativePaths(
+    args.files_in_scope ?? args.filesInScope ?? args.scope,
+    "filesInScope",
+  );
+  if (scope.length)
+    updates[config.editableScope != null ? "editableScope" : "filesInScope"] = scope;
   if (options.includeRecipe && (args.recipe_id || args.recipeId || args.recipe)) {
-    setupConfig.recipeId = args.recipe_id || args.recipeId || args.recipe;
+    updates.recipeId = args.recipe_id || args.recipeId || args.recipe;
   }
-  await appendRuntimeConfigUpdates(files, sessionCwd, setupConfig);
-  if (options.includeRecipeCatalogProvenance && args.recipeCatalogProvenance) {
-    await appendRuntimeConfigUpdates(files, sessionCwd, {
-      recipeCatalogProvenance: args.recipeCatalogProvenance,
-    });
+  if (options.includeRecipe && args.recipeCatalogProvenance) {
+    updates.recipeCatalogProvenance = args.recipeCatalogProvenance;
   }
-  if (commitPaths.length > 0) {
-    await appendRuntimeConfigUpdates(files, sessionCwd, { commitPaths });
+  if (options.checkPaths?.length) {
+    updates.checkImplementationPaths = options.checkPaths;
+    updates.checksAuthoritative = true;
+    const protectedPaths = updates.protectedBenchmarkPaths ?? config.protectedBenchmarkPaths;
+    updates.protectedBenchmarkPaths = [
+      ...new Set([...listOption(protectedPaths), ...options.checkPaths]),
+    ];
+  } else if (
+    config.checksAuthoritative &&
+    files.some(
+      (file) => file.action !== "kept" && /autoresearch[.]checks[.](sh|ps1)$/.test(file.path),
+    )
+  ) {
+    updates.checksAuthoritative = false;
+    updates.checkImplementationPaths = [];
   }
-  await appendRuntimeConfigUpdates(files, sessionCwd, runtimeUpdates);
+  await appendRuntimeConfigFile(files, sessionCwd, updates);
 }
 
 function setupCheckpointGuidance(workDir: string, files: any[], name: string) {
@@ -2438,7 +2138,6 @@ function setupCheckpointGuidance(workDir: string, files: any[], name: string) {
 async function setupCommandResponseFields({
   args,
   benchmarkMode,
-  checkpoint,
   metricName,
   sessionCwd,
   shellKind,
@@ -2449,9 +2148,6 @@ async function setupCommandResponseFields({
       ? "bash ./autoresearch.sh"
       : "powershell -NoProfile -ExecutionPolicy Bypass -File ./autoresearch.ps1";
   const benchmarkLintCommand = `node ${shellQuote(path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"))} benchmark-lint --cwd ${shellQuote(workDir)} --metric-name ${shellQuote(metricName)} --command ${shellQuote(benchmarkCommand)}`;
-  const doctorCommand = `node ${shellQuote(path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"))} doctor --cwd ${shellQuote(workDir)} --check-benchmark`;
-  const baselineCommand = `node ${shellQuote(path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"))} next --cwd ${shellQuote(workDir)}`;
-  const logCommand = `node ${shellQuote(path.join(PLUGIN_ROOT, "scripts", "autoresearch.mjs"))} log --cwd ${shellQuote(workDir)} --from-last --status measure --description ${shellQuote("Baseline measurement")}`;
   const config = readConfig(sessionCwd);
   const scaffoldHealth = await buildScaffoldHealth({ workDir, config });
   const checksCommand =
@@ -2472,14 +2168,11 @@ async function setupCommandResponseFields({
     preflight: guidance.preflight,
     runtimeDriftSummary: guidance.runtimeDriftSummary,
     scopeWarnings: scopeWarningsFromArgs(args),
-    firstRunChecklist: firstRunChecklist({
-      setupCommand: "already completed",
-      benchmarkLintCommand,
-      doctorCommand,
-      checkpoint,
-      baselineCommand,
-      logCommand,
-    }),
+    comparisonBudget:
+      config.noiseModel || config.metricSemantics
+        ? null
+        : comparisonBudget(config.packetBudget ?? config.maxIterations ?? null),
+    firstRunChecklist: firstRunChecklist(workDir, shellKind),
   };
 }
 
@@ -2690,12 +2383,34 @@ async function writeSetupBootstrapFiles(args: LooseObject, options: LooseObject)
 
 async function setupSession(args: LooseObject) {
   args = await withRecipeDefaults(args);
+  const checkPaths = authoritativeCheckPaths(args);
   if (!args.name) throw new Error("name is required");
   if (!args.metric_name && !args.metricName) throw new Error("metric_name is required");
   validateMetricName(args.metric_name || args.metricName);
   const { sessionCwd, workDir, shellKind, files, stateStorage } = await writeSetupBootstrapFiles(
     args,
     {
+      beforeCommonFiles: async ({ workDir, shellKind, checksFile, overwrite }: LooseObject) => {
+        if (!checkPaths.length) return;
+        const preferred =
+          process.platform === "win32" ? "autoresearch.checks.ps1" : "autoresearch.checks.sh";
+        if (preferred !== checksFile && (await pathExists(path.join(workDir, preferred)))) {
+          throw new Error(
+            `Review the existing ${preferred} before authorizing a different checks wrapper.`,
+          );
+        }
+        const target = path.join(workDir, checksFile);
+        if (
+          !overwrite &&
+          (await pathExists(target)) &&
+          (await fsp.readFile(target, "utf8")).trimEnd() !==
+            renderChecksScript(args, shellKind).trimEnd()
+        ) {
+          throw new Error(
+            `Existing ${checksFile} differs from --checks-command. Review the checks before replacing the wrapper.`,
+          );
+        }
+      },
       sessionDocumentArgs: () => args,
       benchmarkContent: ({ shellKind: setupShellKind }: LooseObject) =>
         renderBenchmarkScript(args, setupShellKind),
@@ -2705,7 +2420,7 @@ async function setupSession(args: LooseObject) {
 
   await appendSetupRuntimeConfig(files, sessionCwd, args, {
     includeRecipe: true,
-    includeRecipeCatalogProvenance: true,
+    checkPaths,
   });
 
   let init = null;
@@ -2724,7 +2439,6 @@ async function setupSession(args: LooseObject) {
   const responseFields = await setupCommandResponseFields({
     args,
     benchmarkMode,
-    checkpoint,
     metricName,
     sessionCwd,
     shellKind,
@@ -2809,7 +2523,7 @@ async function setupResearchSession(args: any) {
   );
   const researchDir = researchDirPath(workDir, slug);
 
-  await appendSetupRuntimeConfig(files, sessionCwd, args, { grouped: true });
+  await appendSetupRuntimeConfig(files, sessionCwd, args, {});
 
   let init = null;
   if (!boolOption(args.skip_init ?? args.skipInit, false)) {
@@ -2832,7 +2546,6 @@ async function setupResearchSession(args: any) {
       printsMetric: true,
       note: "The generated research benchmark emits quality_gap METRIC lines from the scratchpad.",
     },
-    checkpoint,
     metricName: "quality_gap",
     sessionCwd,
     shellKind,
@@ -4191,15 +3904,6 @@ async function researchFanout(args: LooseObject) {
   };
 }
 
-function actionMessage(value: unknown): string {
-  if (typeof value === "string") return value.trim();
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
-  const record = value as LooseObject;
-  return String(
-    record.reason || record.message || record.nextActionHint || record.title || record.kind || "",
-  ).trim();
-}
-
 async function doctorHooks(args: LooseObject = {}): Promise<LooseObject> {
   const { workDir } = resolveWorkDir(args.working_dir || args.cwd);
   const platformSupported = process.platform !== "win32";
@@ -4870,7 +4574,7 @@ async function nextExperimentWithActiveProgress(args: any, markProgressOwned: ()
     nextAction: run.terminationFailed
       ? "Process-tree termination could not be proven. Preserve this evidence, verify the reported PID and descendants are absent, then clear the retained progress marker."
       : run.ok
-        ? `Log this run as ${decision.safeSuggestedStatus || "keep/discard"} unless review evidence says otherwise, include ASI, then continue with the next ${memory.diversityGuidance?.label || "diversity"} lane.`
+        ? decision.statusGuidance
         : `Log this run as ${run.logHint.status} with rollback ASI before trying another change.`,
   };
   await writeLastRunPacket(run.workDir, packet);
@@ -5219,7 +4923,7 @@ async function executeAutoresearchCli(
       return;
     }
     writeStdout(formatCliJson(redactCliResponseForOutput(outcome.result)));
-    if (outcome.keepAlive) return await new Promise(() => {});
+    if (outcome.keepAlive) return await new Promise<never>(() => {});
   });
 }
 

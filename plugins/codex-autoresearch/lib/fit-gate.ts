@@ -118,6 +118,7 @@ export interface FitInput {
 }
 
 const REQUIRED_FIELDS: ContractField[] = [
+  "goal",
   "benchmark_command",
   "metric_name",
   "direction",
@@ -233,51 +234,52 @@ export function withFitCompatibilityConflicts(
 }
 
 export function requestsNamedSessionContinuation(prompt: string, name: string): boolean {
-  return explicitlyNamesSession(prompt, name);
+  return explicitlyNamesSession(splitPrompt(prompt).instructions, name);
 }
 
 export function classifyFit({ prompt, session }: FitInput): FitDecision {
-  const request = parsePromptContract(prompt);
-  const replacementRequested = hasReplacementIntent(prompt, session);
-  const loopRequested = hasExplicitRepeatedMeasuredLoop(prompt);
-  const sessionRelation = relationForDirectRequest(prompt, session);
+  const { instructions, fields } = splitPrompt(prompt);
+  const named = session && explicitlyNamesSession(instructions, session.name);
+  const verified =
+    named && session.status === "complete" && session.compatibility?.status === "verified";
+  if (!hasExplicitRepeatedMeasuredLoop(instructions, fields)) {
+    return directDecision(!session ? "none" : verified ? "matching" : "unrelated");
+  }
 
-  if (!loopRequested) return directDecision(sessionRelation);
-
+  const limits = new Set(
+    [...instructions.matchAll(ITERATION_LIMIT)].map((match) => Number(match[1])),
+  );
+  const request = parsePromptContract(instructions, fields, limits);
   const missing = missingFields(request);
-  const matchingSession = matchingLegacySession(prompt, request, session);
-
-  if (replacementRequested) {
-    if (missing.length) return clarificationDecision("replacement-requested", missing, []);
-    return loopDecision("replacement-requested", completeContract(request));
+  const replacement = hasReplacementIntent(instructions, session);
+  if (!session || replacement) {
+    const relation = replacement ? "replacement-requested" : "none";
+    const { direction, maxIterations } = request;
+    if (missing.length || !direction || !maxIterations) {
+      return clarificationDecision(relation, missing, []);
+    }
+    return loopDecision(relation, { ...request, direction, maxIterations });
   }
 
-  if (matchingSession) {
-    const contract = completeLegacyContract(matchingSession.contract, request.maxIterations);
-    if (!contract) return clarificationDecision("unrelated", ["max_iterations"], []);
-    return loopDecision("matching", contract);
+  const conflicts = [
+    ...session.compatibilityConflicts,
+    ...contractConflicts(
+      session.contract,
+      request,
+      named ? fields.get("goal") || continuationGoal(instructions, session.name) : "",
+    ),
+  ];
+  if (!verified || !session.contract || conflicts.length) {
+    return clarificationDecision("unrelated", missing, conflicts);
   }
-
-  if (session?.status === "complete" && session.contract) {
-    const conflicts = [
-      ...session.compatibilityConflicts,
-      ...contractConflicts(
-        session.contract,
-        request,
-        explicitlyNamesSession(prompt, session.name) ? continuationGoal(prompt, session.name) : "",
-      ),
-    ];
-    if (conflicts.length) return clarificationDecision("unrelated", missing, conflicts);
+  // A continuation can inherit omitted fields, but never conflicting or empty ones.
+  if ([...fields.values()].includes("") || (limits.size && !request.maxIterations)) {
     return clarificationDecision("unrelated", missing, []);
   }
-
-  if (session?.status === "incomplete") {
-    return clarificationDecision("unrelated", missing, session.compatibilityConflicts);
-  }
-
-  return missing.length
-    ? clarificationDecision("none", missing, [])
-    : loopDecision("none", completeContract(request));
+  const maxIterations = request.maxIterations ?? session.contract.maxIterations;
+  return maxIterations
+    ? loopDecision("matching", { ...session.contract, maxIterations })
+    : clarificationDecision("unrelated", ["max_iterations"], []);
 }
 
 function directDecision(sessionRelation: "none" | "matching" | "unrelated"): FitDecision {
@@ -361,34 +363,6 @@ function clarificationDecision(
   };
 }
 
-function relationForDirectRequest(
-  prompt: string,
-  session: LegacySessionMetadata | null,
-): "none" | "matching" | "unrelated" {
-  if (!session) return "none";
-  return session.status === "complete" &&
-    session.compatibility?.status === "verified" &&
-    explicitlyNamesSession(prompt, session.name)
-    ? "matching"
-    : "unrelated";
-}
-
-function matchingLegacySession(
-  prompt: string,
-  request: PromptContract,
-  session: LegacySessionMetadata | null,
-): LegacySessionMetadata | null {
-  if (session?.status !== "complete" || !session.contract) return null;
-  if (session.compatibility?.status !== "verified") return null;
-  const conflicts = contractConflicts(
-    session.contract,
-    request,
-    continuationGoal(prompt, session.name),
-  );
-  if (explicitlyNamesSession(prompt, session.name)) return conflicts.length === 0 ? session : null;
-  return null;
-}
-
 function explicitlyNamesSession(prompt: string, name: string): boolean {
   const trimmedName = name.trim();
   if (!trimmedName || !/\bcontinue\b/i.test(prompt)) return false;
@@ -417,11 +391,29 @@ function hasReplacementIntent(prompt: string, session: LegacySessionMetadata | n
   ).test(prompt);
 }
 
-function hasExplicitRepeatedMeasuredLoop(prompt: string): boolean {
-  const instructionText = prompt
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*(?:Benchmark|Metric|Checks|Scope):/i.test(line))
-    .join("\n");
+const ITERATION_LIMIT =
+  /\b(?:for\s+)?(?<![.,+\-/])(\d{1,4})[ \t]+(?:repeated[ \t]+)?(?:measured[ \t]+)?(?:optimization[ \t]+)?(?:times|attempts?|iterations?|runs?|packets?)\b/gi;
+
+function splitPrompt(prompt: string) {
+  const fields = new Map<string, string>();
+  const instructions: string[] = [];
+  for (const line of prompt.split(/\r?\n/)) {
+    const field = line.match(/^\s*(goal|benchmark|metric|checks|scope):\s*(.*)$/i);
+    if (!field) {
+      instructions.push(line);
+      continue;
+    }
+    const name = field[1].toLowerCase();
+    const value = field[2].trim();
+    fields.set(name, fields.has(name) && fields.get(name) !== value ? "" : value);
+  }
+  return { instructions: instructions.join("\n").trim(), fields };
+}
+
+function hasExplicitRepeatedMeasuredLoop(
+  instructionText: string,
+  fields: Map<string, string>,
+): boolean {
   if (
     /^\s*(?:explain|describe|review|critique|audit|summari[sz]e|how\b|why\b)/i.test(
       instructionText,
@@ -433,60 +425,50 @@ function hasExplicitRepeatedMeasuredLoop(prompt: string): boolean {
   }
   const loopRequest =
     /\b(?:run(?:ning)?|continue|start|perform|execute|repeat(?:ed)?)\b[^.\n]{0,96}\b(?:loop|iterations?)\b/i.test(
-      prompt,
+      instructionText,
     );
   const measured =
+    fields.has("benchmark") ||
+    fields.has("metric") ||
     /\b(?:measured|measure|benchmark|metric|optimi[sz](?:e|ation)?|improv(?:e|ement))\b/i.test(
-      prompt,
+      instructionText,
     );
   const boundedPluginRequest =
-    /^\s*(?:\/goal\s+)?@Codex Autoresearch\b/i.test(prompt) &&
-    /^Benchmark:\s*\S+/im.test(prompt) &&
-    /^Metric:\s*\S+/im.test(prompt) &&
-    /^Checks:\s*\S+/im.test(prompt) &&
-    /^Scope:\s*\S+/im.test(prompt) &&
-    /\bstop after\s+\d+\s+(?:attempts?|iterations?|runs?|packets?)\b/i.test(prompt);
+    /^(?:\/goal\s+)?@Codex Autoresearch\b/i.test(instructionText) &&
+    ["benchmark", "metric", "checks", "scope"].every((key) => fields.has(key)) &&
+    /\bstop after\b/i.test(instructionText);
   return (loopRequest && measured) || boundedPluginRequest;
 }
 
-interface PromptContract {
-  goal: string;
-  benchmarkCommand: string;
-  metricName: string;
-  metricUnit: string;
+interface PromptContract extends Omit<ExperimentContractCandidate, "direction" | "maxIterations"> {
   direction: "lower" | "higher" | "";
-  checksCommand: string;
-  filesInScope: string[];
   maxIterations: number | null;
 }
 
-function parsePromptContract(prompt: string): PromptContract {
-  const field = (name: string) => {
-    const match = prompt.match(new RegExp(`^${name}:\\s*(.+)$`, "im"));
-    return match?.[1]?.trim() || "";
-  };
-  const metricText = field("Metric");
+function parsePromptContract(
+  instructions: string,
+  fields: Map<string, string>,
+  limits: Set<number>,
+): PromptContract {
+  const metricText = fields.get("metric") || "";
   const metricMatch = metricText.match(
     /^([A-Za-z_][A-Za-z0-9_.:-]*)(?:\s*\(([^)]+)\))?(?:\s*,\s*(lower|higher)\s+is\s+better)?/i,
   );
   return {
-    goal: prompt
-      .split(/\r?\n/)
-      .filter((line) => !/^(?:Benchmark|Metric|Checks|Scope):/i.test(line))
-      .join(" ")
-      .trim(),
-    benchmarkCommand: field("Benchmark"),
+    goal: fields.get("goal") ?? instructions.replaceAll("\n", " "),
+    benchmarkCommand: fields.get("benchmark") || "",
     metricName: metricMatch?.[1] || "",
     metricUnit: metricMatch?.[2] || "",
     direction: directionValue(metricMatch?.[3]) || "",
-    checksCommand: field("Checks"),
-    filesInScope: splitList(field("Scope")),
-    maxIterations: iterationCount(prompt),
+    checksCommand: fields.get("checks") || "",
+    filesInScope: splitList(fields.get("scope")),
+    maxIterations: limits.size === 1 ? positiveInteger([...limits][0]) : null,
   };
 }
 
 function missingFields(contract: PromptContract): ContractField[] {
   return REQUIRED_FIELDS.filter((field) => {
+    if (field === "goal") return !contract.goal;
     if (field === "benchmark_command") return !contract.benchmarkCommand;
     if (field === "metric_name") return !contract.metricName;
     if (field === "direction") return !contract.direction;
@@ -494,36 +476,6 @@ function missingFields(contract: PromptContract): ContractField[] {
     if (field === "scope") return contract.filesInScope.length === 0;
     return !contract.maxIterations;
   });
-}
-
-function isComplete(contract: PromptContract): boolean {
-  return missingFields(contract).length === 0;
-}
-
-function completeContract(contract: PromptContract): ExperimentContractCandidate {
-  if (!isComplete(contract) || !contract.direction || !contract.maxIterations) {
-    throw new Error("Cannot build a complete contract from incomplete prompt fields.");
-  }
-  return {
-    goal: contract.goal,
-    benchmarkCommand: contract.benchmarkCommand,
-    metricName: contract.metricName,
-    metricUnit: contract.metricUnit,
-    direction: contract.direction,
-    checksCommand: contract.checksCommand,
-    filesInScope: contract.filesInScope,
-    maxIterations: contract.maxIterations,
-  };
-}
-
-function completeLegacyContract(
-  contract: LegacySessionMetadata["contract"],
-  maxIterations: number | null,
-): ExperimentContractCandidate | null {
-  if (!contract) return null;
-  const iterations = maxIterations ?? contract.maxIterations;
-  if (!iterations) return null;
-  return { ...contract, maxIterations: iterations };
 }
 
 function contractConflicts(
@@ -571,22 +523,13 @@ function contractConflicts(
   }));
 }
 
-function continuationGoal(prompt: string, sessionName: string): string {
-  const explicitGoal = prompt.match(/^Goal:\s*(.+)$/im)?.[1]?.trim();
-  if (explicitGoal) return explicitGoal;
-  const prose = prompt
-    .split(/\r?\n/)
-    .filter((line) => !/^(?:Goal|Benchmark|Metric|Checks|Scope):/i.test(line))
-    .join(" ");
+function continuationGoal(prose: string, sessionName: string): string {
   const index = prose.toLowerCase().indexOf(sessionName.toLowerCase());
   if (index < 0) return "";
   return prose
     .slice(index + sessionName.length)
     .replace(/^["']?\s*(?:autoresearch\s+)?session\b/i, "")
-    .replace(
-      /\b(?:for\s+)?\d{1,4}\s+(?:repeated\s+)?(?:measured\s+)?(?:optimization\s+)?(?:iterations?|runs?|packets?)\b/gi,
-      " ",
-    )
+    .replace(ITERATION_LIMIT, " ")
     .replace(/[.;,:]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -605,13 +548,6 @@ function executableCommandText(
   return command.kind === "shell"
     ? command.script
     : [command.executable, ...command.args].join(" ");
-}
-
-function iterationCount(prompt: string): number | null {
-  const match = prompt.match(
-    /\b(\d{1,4})\b(?=[^.\n]{0,64}\b(?:times|attempts?|iterations?|runs?|packets?)\b)/i,
-  );
-  return positiveInteger(match?.[1]);
 }
 
 function directionValue(value: unknown): "lower" | "higher" | "" {

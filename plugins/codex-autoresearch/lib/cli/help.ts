@@ -6,7 +6,7 @@ export interface HelpOptions {
 }
 
 const HAPPY_PATH =
-  "prompt-plan -> direct | setup -> state -> next -> log -> state -> finalize-preview";
+  "prompt-plan -> direct | setup -> new-segment -> state -> next -> log -> state -> finalize-preview";
 
 const FULL_GUIDANCE_LINES = [
   "",
@@ -23,18 +23,13 @@ const FULL_GUIDANCE_LINES = [
 export function renderCliHelp({ all = false, command = null }: HelpOptions = {}): string {
   if (command) return renderCommandHelp(command);
   const commands = all ? commandTable : commandTable.filter((entry) => entry.defaultHelp);
-  const planningCommands = commands.filter(
-    (entry) => !all && entry.category === "setup" && entry.actionPolicy === "read",
-  );
   const usageLines = all
     ? commands.flatMap((entry) => entry.help.map(indentUsage))
     : [
-        "  Read-only planning:",
-        ...planningCommands.flatMap((entry) => entry.help.map(indentUsage)),
-        "  Writes session files:",
-        ...commands
-          .filter((entry) => !planningCommands.includes(entry))
-          .flatMap((entry) => entry.help.map(indentUsage)),
+        "  node scripts/autoresearch.mjs <command> --cwd <project> [options]",
+        "  Use <command> --help for the full syntax.",
+        "",
+        ...commands.map((entry) => `  ${entry.cliCommand.padEnd(18)}${entry.defaultHelp}`),
       ];
   const sections = [
     "Codex Autoresearch",

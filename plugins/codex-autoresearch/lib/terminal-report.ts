@@ -200,25 +200,37 @@ export function buildTerminalReport(stateInput: unknown): TerminalReport {
               : " clear"
         }${runtimeAuthoritySummary.detail ? ` - ${runtimeAuthoritySummary.detail}` : ""}`
       : "",
-    `Metric: ${metric.name}, active segment best ${formatMetricValue(metric.best)}, development best ${formatMetricValue(metric.developmentBest)}, historical best ${formatHistoricalBest(metric)}`,
-    `Freshness: ${freshnessLabel(freshness.fresh)}${
-      freshness.reason ? ` - ${freshness.reason}` : ""
-    }`,
-    `Lanes: planned ${lanes.planned}, stale ${lanes.stale}`,
-    `ASI: ${asi.risk ? `risk ${asi.risk}` : "risk unknown"}`,
+    [
+      `Metric: ${metric.name}`,
+      `active segment best ${formatMetricValue(metric.best)}`,
+      metric.developmentBest != null &&
+        `development best ${formatMetricValue(metric.developmentBest)}`,
+      (metric.best == null || metric.historicalBest.metric !== metric.best) &&
+        `historical best ${formatHistoricalBest(metric)}`,
+    ]
+      .filter(Boolean)
+      .join(", "),
+    (freshness.fresh !== null || freshness.reason) &&
+      `Freshness: ${freshnessLabel(freshness.fresh)}${
+        freshness.reason ? ` - ${freshness.reason}` : ""
+      }`,
+    lanes.planned || lanes.stale ? `Lanes: planned ${lanes.planned}, stale ${lanes.stale}` : "",
+    asi.risk ? `ASI: risk ${asi.risk}` : "",
     `Dashboard: ${dashboard.detail}${dashboard.command ? ` Command: ${dashboard.command}` : ""}`,
     `Cleanliness: ${cleanliness.detail}${
       cleanliness.cleanupCommand ? ` Cleanup: ${cleanliness.cleanupCommand}` : ""
     }`,
-    `Packet: ${packetSummary.status}${
-      packetSummary.recommendation ? ` - ${packetSummary.recommendation}` : ""
-    }`,
+    packetSummary.status !== "clear" &&
+      `Packet: ${packetSummary.status}${
+        packetSummary.recommendation ? ` - ${packetSummary.recommendation}` : ""
+      }`,
     commandExecutionBoundary
       ? `Command boundary: ${commandExecutionBoundary.mode} - ${commandExecutionBoundary.detail}`
       : "",
-    `Portfolio: ${portfolioSummary.kind} (${portfolioSummary.confidence})${
-      portfolioSummary.recommendation ? ` - ${portfolioSummary.recommendation}` : ""
-    }`,
+    portfolioSummary.kind !== "insufficient-evidence" &&
+      `Portfolio: ${portfolioSummary.kind} (${portfolioSummary.confidence})${
+        portfolioSummary.recommendation ? ` - ${portfolioSummary.recommendation}` : ""
+      }`,
   ].filter(Boolean);
 
   const report: TerminalReport = {
@@ -440,14 +452,14 @@ function numberOrNull(value: unknown): number | null {
 }
 
 function formatMetricValue(value: number | null): string {
-  return value == null ? "unknown" : String(value);
+  return value == null ? "unknown" : String(Number(value.toPrecision(12)));
 }
 
 function formatHistoricalBest(metric: TerminalReportSummary["metric"]): string {
   if (metric.historicalBest.metric == null) return "unknown";
   return metric.historicalBest.run == null
-    ? String(metric.historicalBest.metric)
-    : `#${metric.historicalBest.run} = ${metric.historicalBest.metric}`;
+    ? formatMetricValue(metric.historicalBest.metric)
+    : `#${metric.historicalBest.run} = ${formatMetricValue(metric.historicalBest.metric)}`;
 }
 
 function freshnessLabel(value: boolean | null): string {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { quoteForAcceptedShell } from "../helpers/process.js";
@@ -94,7 +94,101 @@ test("clear removes active progress snapshots in fallback and Git-private modes"
   });
 });
 
-test("setup-plan preserves explicit command, state inputs, and baseline measure guidance", async () => {
+test("setup binds authority only to reviewed checks and keeps edit scope independent of Git paths", async () => {
+  await withTempDir("setup-review-existing", async (dir) => {
+    await writeFile(path.join(dir, "verify.mjs"), "throw Error('must never run at setup');");
+    const ext = process.platform === "win32" ? "ps1" : "sh";
+    const wrapper = path.join(dir, "autoresearch.checks." + ext);
+    const config = path.join(dir, "autoresearch.config.json");
+    const setup = [
+      "setup",
+      "--cwd",
+      dir,
+      "--name",
+      "Parser",
+      "--metric-name",
+      "seconds",
+      "--benchmark-command",
+      "node bench.mjs",
+      "--scope",
+      "src/parser.mjs",
+      "--commit-paths",
+      "src",
+      "--checks-command",
+      "node verify.mjs",
+    ];
+    const authority = ["--authoritative-check-paths", "verify.mjs"];
+    await writeFile(wrapper, "exit 0\n");
+    const stale = await runCli([...setup, ...authority]);
+    assert.notEqual(stale.code, 0);
+    assert.equal(await readFile(wrapper, "utf8"), "exit 0\n");
+    await assert.rejects(access(config));
+    const reviewed = await runCli([...setup, ...authority, "--overwrite"]);
+    assert.equal(reviewed.code, 0, reviewed.stderr);
+    const approved = JSON.parse(await readFile(config, "utf8"));
+    assert.equal(approved.checksAuthoritative, true);
+    assert.deepEqual(approved.filesInScope, ["src/parser.mjs"]);
+    const changed = await runCli([...setup.slice(0, -1), "node different.mjs", "--overwrite"]);
+    assert.equal(changed.code, 0, changed.stderr);
+    assert.equal(JSON.parse(await readFile(config, "utf8")).checksAuthoritative, false);
+  });
+});
+
+test("first-run advice stops at contract review and points to the actual decision", async () => {
+  await withTempDir("setup-reviewed-checks", async (dir) => {
+    await git(dir, ["init", "-b", "main"]);
+    await writeFile(path.join(dir, "parser.mjs"), "export const parse = Number;");
+    await writeFile(path.join(dir, "bench.mjs"), "console.log('METRIC seconds=1');");
+    await writeFile(
+      path.join(dir, "check.mjs"),
+      "import {parse} from './parser.mjs'; if (parse('2') !== 2) process.exit(1);",
+    );
+    const args = [
+      "--cwd",
+      dir,
+      "--name",
+      "Research parser",
+      "--metric-name",
+      "seconds",
+      "--benchmark-command",
+      "node bench.mjs",
+      "--checks-command",
+      "node check.mjs",
+      "--scope",
+      "parser.mjs",
+      "--commit-paths",
+      "parser.mjs",
+      "--protected-benchmark-paths",
+      "bench.mjs",
+      "--authoritative-check-paths",
+      "check.mjs",
+      "--packet-budget",
+      "3",
+    ];
+    const plan = await runCli(["setup-plan", ...args]);
+    assert.equal(plan.code, 0, plan.stderr);
+    const proposal = JSON.parse(plan.stdout);
+    assert.deepEqual(proposal.qualityConstraints, []);
+    assert.match(proposal.nextCommand, /--authoritative-check-paths ['"]?check\.mjs/);
+    assert.equal(proposal.comparisonBudget.shortfall, 1);
+    await assert.rejects(access(path.join(dir, "autoresearch.config.json")));
+
+    const setup = await runCli(["setup", ...args]);
+    assert.equal(setup.code, 0, setup.stderr);
+    const created = JSON.parse(setup.stdout);
+    assert.deepEqual(created.comparisonBudget, proposal.comparisonBudget);
+    assert.deepEqual(created.firstRunChecklist, proposal.firstRunChecklist.slice(1));
+    const review = await runCli(["new-segment", "--cwd", dir, "--dry-run", "--reason", "Review"]);
+    assert.equal(review.code, 0, review.stderr);
+    assert.match(review.stdout, /"authority":\s*"authoritative"/);
+    await writeFile(path.join(dir, "check.mjs"), "throw Error('must not run during setup');");
+    const configured = await runCli(["setup-plan", "--cwd", dir]);
+    assert.equal(configured.code, 0, configured.stderr);
+    assert.match(JSON.parse(configured.stdout).nextCommand, / state /);
+  });
+});
+
+test("setup-plan preserves explicit commands and sends a new user through acceptance", async () => {
   await withTempDir("setup-plan-inputs", async (dir) => {
     const benchmark = `${quoteForAcceptedShell(process.execPath)} -e "console.log('METRIC seconds=1')"`;
     const checks = `${quoteForAcceptedShell(process.execPath)} -e "process.exit(0)"`;
@@ -133,10 +227,12 @@ test("setup-plan preserves explicit command, state inputs, and baseline measure 
     assert.equal(payload.nextStep.nextAction.toolName, "setup_session");
     assert.deepEqual(
       payload.firstRunChecklist.map((step) => step.step),
-      ["setup", "benchmark-lint", "doctor", "checkpoint", "baseline", "log"],
+      ["setup", "review", "accept", "state"],
     );
-    const logStep = payload.firstRunChecklist.find((step) => step.step === "log");
-    assert.match(logStep.command, /--status measure --description ['"]Baseline measurement['"]/);
+    assert.match(payload.firstRunChecklist[1].command, / new-segment .*--dry-run/);
+    assert.match(payload.firstRunChecklist[2].command, / new-segment .*--yes/);
+    assert.match(payload.firstRunChecklist[3].command, / state .*--report/);
+    assert.equal(payload.comparisonBudget.shortfall, 0);
 
     await setupFixture(dir, {
       name: "guide setup",
@@ -156,7 +252,7 @@ test("setup-plan preserves explicit command, state inputs, and baseline measure 
   });
 });
 
-test("setup-plan on configured session recommends doctor instead of setup repair", async () => {
+test("setup-plan on configured session reads state without probing the benchmark", async () => {
   await withTempDir("setup-plan-configured-session", async (dir) => {
     await writeFile(
       path.join(dir, "autoresearch.jsonl"),
@@ -273,8 +369,8 @@ test("setup-plan treats recommended recipe benchmark as configured", async () =>
     assert.equal(result.code, 0, result.stderr);
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.recommendedRecipe.id, "node-test-runtime");
-    assert.deepEqual(payload.missing, []);
-    assert.deepEqual(payload.missingEssentials, []);
+    assert.ok(payload.missing.includes("packet_budget"));
+    assert.deepEqual(payload.missingEssentials, payload.missing);
     assert.doesNotMatch(payload.nextStep.nextAction.reason, /benchmark_command/);
     assert.match(
       payload.nextCommand,
