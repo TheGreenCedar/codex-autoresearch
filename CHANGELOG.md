@@ -30,11 +30,14 @@ The [request tests](plugins/codex-autoresearch/tests/product/fit-first-routing.t
 - A saved measurement keeps its original value. Changing an input during a check invalidates the observation. Superseded or quarantined results can’t earn a keep.
 - The dashboard keeps the original comparison and the best result in view even when older runs fall outside the displayed history. Pending decisions stay provisional in live and exported views.
 - An expired budget stops new runs and leaves accepted work available for review. GitHub confirmation charges the recorded execution time, excluding the wait before you reconnect.
+- If a worker is finishing a write, `next` and `log` briefly wait for it to release the session. Each command runs once.
 - Interrupted work preserves cancellation requests and reserves the budget while a process may still be running. Appending to a log with no final newline preserves its last entry.
 
 ### Windows and installation
 
 Source checkouts detect deleted, renamed and replaced files even when Git and Node spell the checkout path differently. Concurrent launches share one rebuild. If Windows briefly locks a file, Autoresearch retries the write without repeating the experiment. The Node test recipe now reports failures on Windows. The package includes installation instructions and guidance on reporting vulnerabilities.
+
+The build and test tools were updated. None of the locked versions matched the 27 dependency alerts checked for this release. The plugin still declares no runtime npm dependencies.
 
 ## 3.0.0 - 2026-09-05
 

@@ -795,6 +795,26 @@ test("session mutation locks block live owners and reclaim dead owners", async (
   });
 });
 
+test("next and log wait for an outcome worker to finish writing before acting once", async () => {
+  await withTempDir("worker-receipt-lock", async (dir) => {
+    for (const command of ["next", "log"]) {
+      const ready = Promise.withResolvers<void>();
+      const events: string[] = [];
+      const writer = withSessionMutationLock(dir, "outcome-adopt", async () => {
+        ready.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 75));
+        events.push("saved");
+      });
+      await ready.promise;
+      const reader = withSessionMutationLock(dir, command, async () => {
+        events.push(command);
+      });
+      await Promise.all([writer, reader]);
+      assert.deepEqual(events, ["saved", command]);
+    }
+  });
+});
+
 test("parallel dead-owner recovery admits exactly one session mutation", async () => {
   await withTempDir("session-mutation-lock-race", async (dir) => {
     const lockPath = path.join(dir, ".autoresearch-mutation.lock");

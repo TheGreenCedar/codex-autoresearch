@@ -615,13 +615,9 @@ async function governedInvestigation(
     if (["failed", "cancelled"].includes(string(status.kind)) || Date.now() >= until)
       throw new Error(`Governed operator worker did not complete: ${JSON.stringify(status)}`);
     await delay(100);
-    const resumed = await runNode(cli, ["next", "--cwd", cwd, "--resume", "A2"], pluginRoot, env);
-    if (
-      resumed.code !== 0 &&
-      `${resumed.stdout}${resumed.stderr}`.includes("Autoresearch mutation is already running")
-    )
-      continue;
-    execution = expectJsonSuccess(resumed);
+    execution = expectJsonSuccess(
+      await runNode(cli, ["next", "--cwd", cwd, "--resume", "A2"], pluginRoot, env),
+    );
   }
   await fsp.writeFile(
     observationFile,
