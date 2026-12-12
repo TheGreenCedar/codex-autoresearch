@@ -1125,22 +1125,18 @@ async function onboardingPacket(args: LooseObject): Promise<LooseObject> {
       checkInstalled: true,
       explain: true,
       jsonFull: true,
-    }).catch(
-      (error: any): LooseObject => ({
-        ok: false,
-        issues: [error.message],
-        warnings: [] as string[],
-        drift: null as LooseObject | null,
-        nextAction: "Fix doctor before running packets.",
-      }),
-    ),
-    recommendNext({ cwd: workDir, compact: true, readCache }).catch(
-      (error: any): LooseObject => ({
-        ok: false,
-        action: null as LooseObject | null,
-        nextAction: error.message,
-      }),
-    ),
+    }).catch((error: any): LooseObject => ({
+      ok: false,
+      issues: [error.message],
+      warnings: [] as string[],
+      drift: null as LooseObject | null,
+      nextAction: "Fix doctor before running packets.",
+    })),
+    recommendNext({ cwd: workDir, compact: true, readCache }).catch((error: any): LooseObject => ({
+      ok: false,
+      action: null as LooseObject | null,
+      nextAction: error.message,
+    })),
   ]);
   const commands = continuationCommands(workDir);
   const guidePacket = guide as LooseObject;

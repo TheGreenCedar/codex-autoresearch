@@ -94,7 +94,7 @@
     "@vitejs/plugin-react": "^6.0.1",
     "jsdom": "^29.0.2",
     "npm-run-all2": "^8.0.4",
-    "oxfmt": "^0.46.0",
+    "oxfmt": "^0.67.0",
     "oxlint": "^1.61.0",
     "playwright": "^1.61.1",
     "react": "^19.2.5",
