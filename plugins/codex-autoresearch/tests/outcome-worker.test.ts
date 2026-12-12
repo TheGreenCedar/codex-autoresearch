@@ -55,8 +55,13 @@ async function waitFor(cwd: string, accept: (receipt: ExecutionReceipt) => boole
     if (accept(receipt)) return receipt;
     await delay(100);
   }
+  const receipt = (await readOutcome(cwd))!.executions.find((entry) => entry.id === id);
   throw new Error(
-    `Worker did not converge: ${JSON.stringify((await readOutcome(cwd))!.executions.find((entry) => entry.id === id))}`,
+    `Worker ${id} did not converge: ${JSON.stringify({
+      status: receipt?.status,
+      childPid: receipt?.worker?.child?.pid,
+      outputs: receipt?.outputs.length,
+    })}`,
   );
 }
 
