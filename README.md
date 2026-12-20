@@ -2,7 +2,7 @@
 
 Give Codex a slow workload, a correctness test and a limit. Autoresearch measures the original code, tries a change and shows you which patch earned a place in review. If nothing qualifies, you still have a record of what failed.
 
-[Install](#install) · [Try it](#try-it) · [Follow one experiment](plugins/codex-autoresearch/docs/walkthrough.md) · [Docs](#docs)
+[Install](#install) · [Try it](#try-it) · [Follow one experiment](plugins/codex-autoresearch/docs/walkthrough.md) · [Docs](#docs) · [Project page](https://rootandruntime.com/software/codex-autoresearch)
 
 ## Install
 
