@@ -71,6 +71,17 @@ export interface AskAction {
 
 export type FitDecision =
   | {
+      disposition: "plan-investigation";
+      mode: "bounded-investigation";
+      nextAction:
+        | {
+            kind: "prepare-outcome";
+            budgetOptions: ["actions", "executionSeconds", "deadline"];
+            message: string;
+          }
+        | { kind: "inspect-outcome"; command: "state"; message: string };
+    }
+  | {
       disposition: "continue-direct";
       mode: "assist-only";
       sessionRelation: "none" | "matching" | "unrelated";
@@ -115,6 +126,7 @@ export interface LegacySessionMetadata {
 export interface FitInput {
   prompt: string;
   session: LegacySessionMetadata | null;
+  investigation?: boolean;
 }
 
 const REQUIRED_FIELDS: ContractField[] = [
@@ -237,12 +249,13 @@ export function requestsNamedSessionContinuation(prompt: string, name: string): 
   return explicitlyNamesSession(splitPrompt(prompt).instructions, name);
 }
 
-export function classifyFit({ prompt, session }: FitInput): FitDecision {
+export function classifyFit({ prompt, session, investigation = false }: FitInput): FitDecision {
   const { instructions, fields } = splitPrompt(prompt);
   const named = session && explicitlyNamesSession(instructions, session.name);
   const verified =
     named && session.status === "complete" && session.compatibility?.status === "verified";
   if (!hasExplicitRepeatedMeasuredLoop(instructions, fields)) {
+    if (requestsInvestigation(instructions, investigation)) return investigationDecision(false);
     return directDecision(!session ? "none" : verified ? "matching" : "unrelated");
   }
 
@@ -282,6 +295,26 @@ export function classifyFit({ prompt, session }: FitInput): FitDecision {
     : clarificationDecision("unrelated", ["max_iterations"], []);
 }
 
+export function investigationDecision(existing: boolean): FitDecision {
+  return {
+    disposition: "plan-investigation",
+    mode: "bounded-investigation",
+    nextAction: existing
+      ? {
+          kind: "inspect-outcome",
+          command: "state",
+          message:
+            "Check the existing objective and remaining allowance with state. Follow its decision only for matching work. Do not restart or reset the budget.",
+        }
+      : {
+          kind: "prepare-outcome",
+          budgetOptions: ["actions", "executionSeconds", "deadline"],
+          message:
+            "Carry forward the objective, success criteria, authorized scope, delivery and explicit cumulative limit. Ask only for missing decisions before starting. Adopt legacy work only with a confirmed remaining allowance.",
+        },
+  };
+}
+
 function directDecision(sessionRelation: "none" | "matching" | "unrelated"): FitDecision {
   const capsule: DirectEvidenceCapsule = {
     outcome: "Treat the request as direct work, not an Autoresearch loop.",
@@ -298,7 +331,7 @@ function directDecision(sessionRelation: "none" | "matching" | "unrelated"): Fit
     disposition: "continue-direct",
     mode: "assist-only",
     sessionRelation,
-    reasons: ["The prompt does not explicitly request a repeated measured optimization loop."],
+    reasons: ["No delegated investigation or measured loop was requested."],
     nextAction: { kind: "direct-evidence", capsule },
   };
 }
@@ -410,19 +443,81 @@ function splitPrompt(prompt: string) {
   return { instructions: instructions.join("\n").trim(), fields };
 }
 
+export function requestsContinuation(prompt: string): boolean {
+  return /^(?:please\s+)?(?:keep going|continue|resume|carry on)(?:,?\s+(?:same budget|investigating|researching))?[.!\s]*$/i.test(
+    prompt.trim(),
+  );
+}
+
+function directOnly(text: string): boolean {
+  return (
+    /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:explain|describe|review|critique|audit|summari[sz]e|how|why)\b/i.test(
+      text,
+    ) || /\bread[ -]only\b/i.test(text)
+  );
+}
+
+function requestsInvestigation(instructions: string, fromContext: boolean): boolean {
+  const text = instructions
+    .replace(/"[^"]*"|“[^”]*”|‘[^’]*’|\x60[^\x60]*\x60|\B'[^'\n]*'\B/g, " ")
+    .replace(/^(?:\/goal\s+)?@Codex Autoresearch\b/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  // A question can introduce a follow-up, but never cancel a read-only instruction.
+  const request = text.replace(/^why (?:don['’]t you |[^?]*\? )/, "");
+  if (!request || directOnly(request) || /\bread[ -]only\b/.test(text)) return false;
+  if (
+    /\b(?:do not|don['’]t|never) (?:automatically |autonomously )?(?:research|investigate|explore|experiment|try|keep|continue|resume|(?:run|plan|start)\b[^.?!]{0,32}\binvestigation)\b/.test(
+      text,
+    )
+  )
+    return false;
+
+  if (fromContext) return true;
+
+  // Match directives, so "build a tool to research" and "the research menu" stay direct.
+  const directives = request
+    .split(/[.!?;:]\s+|\b(?:why don['’]t you|i need you to|please)\s+/)
+    .map((part) => part.replace(/^(?:(?:can|could|would) you |just )/, ""));
+  const persistent = /\bkeep (?:going|trying|testing)\b/.test(text);
+  const autonomous =
+    /\b(?:autonomously|on your own|(?:until|only (?:ask|contact|bother|interrupt) me (?:if|when))\b[^.?!]{0,48}\b(?:stuck|blocked))\b/.test(
+      text,
+    );
+  if (persistent && autonomous && /\b(?:test|compare|evaluate)\b/.test(request)) return true;
+  return directives.some((part) => {
+    if (
+      /^(?:start|run|resume|continue|plan) (?:a |an |the |our |this )?(?:bounded |autonomous )?investigation\b/.test(
+        part,
+      )
+    )
+      return true;
+    if (
+      /^(?:automatically (?:research|investigate|explore|experiment)|keep (?:searching|researching|investigating|exploring|experimenting))\b/.test(
+        part,
+      )
+    )
+      return true;
+    if (!persistent && !autonomous) return false;
+    return (
+      /^(?:research|investigate|explore|experiment)\b/.test(part) ||
+      /^(?:keep )?(?:try|trying|test|compare) (?:different |other |multiple |new )?(?:approaches|options|alternatives|methods|strategies)\b/.test(
+        part,
+      )
+    );
+  });
+}
+
 function hasExplicitRepeatedMeasuredLoop(
   instructionText: string,
   fields: Map<string, string>,
 ): boolean {
   if (
-    /^\s*(?:explain|describe|review|critique|audit|summari[sz]e|how\b|why\b)/i.test(
-      instructionText,
-    ) ||
-    /\b(?:do not|don't|never)\s+(?:run|start|execute|perform|continue)\b/i.test(instructionText) ||
-    /\bread[ -]only\b/i.test(instructionText)
-  ) {
+    directOnly(instructionText) ||
+    /\b(?:do not|don['’]t|never)\s+(?:run|start|execute|perform|continue)\b/i.test(instructionText)
+  )
     return false;
-  }
   const loopRequest =
     /\b(?:run(?:ning)?|continue|start|perform|execute|repeat(?:ed)?)\b[^.\n]{0,96}\b(?:loop|iterations?)\b/i.test(
       instructionText,

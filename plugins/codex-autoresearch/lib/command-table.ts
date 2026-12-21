@@ -317,19 +317,22 @@ export const commandTable = [
       "comparisonBudget",
       "nextAction",
     ],
-    defaultHelp: "Decide whether the request needs a loop.",
-    help: ["node scripts/autoresearch.mjs prompt-plan --cwd <project> --prompt <text>"],
+    defaultHelp: "Choose direct work, an investigation or a loop.",
+    help: [
+      "node scripts/autoresearch.mjs prompt-plan --cwd <project> --prompt <text> [--investigation]",
+    ],
     cliOptions: [
       { name: "shell", key: "shell", kind: "string" },
       { name: "compact", key: "compact", kind: "boolean" },
     ],
     description:
-      "Classify a natural-language request before discovery, then return direct evidence, clarification, or an in-memory loop candidate.",
+      "Plan direct work, a bounded investigation or a measured loop without starting work. Use --investigation when prior context establishes a delegated investigation.",
     inputSchema: {
       type: "object",
       properties: {
         working_dir: { type: "string" },
         prompt: { type: "string" },
+        investigation: { type: "boolean" },
         ...SETUP_SOURCE_PROPERTIES,
         ...LOOP_INTENT_PROPERTIES,
         ...UNSAFE_COMMAND_PROPERTY,

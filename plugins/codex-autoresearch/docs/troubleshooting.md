@@ -6,7 +6,8 @@ Find the broken layer before repeating the command. Check what failed and whethe
 
 | Symptom | Failing layer | What to do |
 | --- | --- | --- |
-| Architecture, docs, UX, product, research, or one-shot repair starts inventing benchmarks | Fit routing | Run `prompt-plan` once and follow `continue-direct`. Use the direct evidence capsule; create no session state. |
+| A review, research summary or one-off fix starts inventing benchmarks | Fit routing | Follow `continue-direct` and create no session state. |
+| A short follow-up loses the earlier research goal | Investigation context | Use `prompt-plan --investigation` with the original request. Check the existing outcome in `state` before any further work. |
 | Explicit loop request starts with missing evaluator, checks, metric semantics, or scope | Contract completeness | Follow `needs-user` and ask only for the exact missing fields. Do not scan for plausible defaults. |
 | A vaguely similar prompt resumes or replaces an active session | Session relation | Treat unknown compatibility as unrelated. Matching requires repository, checkout, goal, metric, evaluator, checks, and scope agreement; replacement requires explicit intent. |
 | A paused loop keeps proposing more packets or fanout | Accepted stop policy | Follow the current decision and continue direct work when allowed. Repeated failures pause at the accepted `repeatedFailures.limit`; changing notes does not change the failure identity. |

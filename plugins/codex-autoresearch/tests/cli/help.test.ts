@@ -14,11 +14,12 @@ test("default help leads with the short happy path", () => {
 
   assert.match(
     help,
-    /prompt-plan -> direct \| setup -> new-segment -> state -> next -> log -> state -> finalize-preview/,
+    /prompt-plan -> direct \| outcome \| setup -> new-segment -> state -> next -> log -> state -> finalize-preview/,
   );
   assert.match(help, /<command> --cwd <project>/);
   for (const name of [
     "prompt-plan",
+    "outcome",
     "setup-plan",
     "setup",
     "new-segment",
